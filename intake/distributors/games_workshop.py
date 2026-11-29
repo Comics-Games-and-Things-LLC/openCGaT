@@ -6,6 +6,8 @@ from decimal import ROUND_UP, Decimal
 from typing import Any
 
 import pandas
+from django.core.mail import mail_admins
+from django.db import transaction
 from django.db.models import Sum
 from django.utils.text import slugify
 from djmoney.money import Money
@@ -124,55 +126,62 @@ def read_new_release_summary(inv_file: DistributorInventoryFile):
     inv_file.line_count = 0
     for row in records:
         print(row)
-        msrp = Money(row.get('US/$'), currency='USD', decimal_places=2)
-        short_code = row.get('Short Sales Code')
         name = row.get('Product Name')
 
-        if "(fre" in name.lower(): continue  # Ignore French products
+        if isinstance(name, str) and "(fre" in name.lower():
+            continue  # Ignore French products
 
-        pack_quantity = get_pack_quantity_from_name(name)
-        if pack_quantity:
-            msrp = Money(Decimal(msrp.amount / Decimal(pack_quantity)).quantize(Decimal('.01'), rounding=ROUND_UP),
-                         currency='USD', decimal_places=2)
+        try:
+            msrp = Money(row.get('US/$'), currency='USD', decimal_places=2)
+            short_code = row.get('Short Sales Code')
 
-        barcode = row.get('Complete Barcode').replace('-', '')
-        maprice = Money(Decimal(msrp.amount * Decimal(.85)).quantize(Decimal('.01'), rounding=ROUND_UP),
-                        currency='USD', decimal_places=2)
-        dist_item = create_dist_item(barcode, distributor, maprice, msrp, name, short_code)
-        if pack_quantity:
-            dist_item.quantity_per_pack = pack_quantity
-            dist_item.save()
-        inv_file.items.add(dist_item)
-        inv_file.line_count += 1
+            pack_quantity = get_pack_quantity_from_name(name)
+            if pack_quantity:
+                msrp = Money(Decimal(msrp.amount / Decimal(pack_quantity)).quantize(Decimal('.01'), rounding=ROUND_UP),
+                             currency='USD', decimal_places=2)
 
-        global_pack_code = row.get('Global Pack Code', "")
-        games, factions, categories = get_product_information_from_product_code(global_pack_code)
+            barcode = row.get('Complete Barcode').replace('-', '')
+            maprice = Money(Decimal(msrp.amount * Decimal(.85)).quantize(Decimal('.01'), rounding=ROUND_UP),
+                            currency='USD', decimal_places=2)
+            dist_item = create_dist_item(barcode, distributor, maprice, msrp, name, short_code)
+            if pack_quantity:
+                dist_item.quantity_per_pack = pack_quantity
+                dist_item.save()
+            inv_file.items.add(dist_item)
+            inv_file.line_count += 1
 
-        # Check if the product already exists (shouldn't, but for testing runs)
-        if not pack_quantity and barcode and Product.objects.filter(barcode=barcode).exists():
-            product = Product.objects.get(barcode=barcode)
-        elif short_code and Product.objects.filter(publisher_short_sku=short_code).exists():
-            product = Product.objects.filter(publisher_short_sku=short_code).first()
-        else:
-            # Try creating the product.
-            product = create_product(None if pack_quantity else barcode, factions, games, name, short_code)
+            global_pack_code = row.get('Global Pack Code', "")
+            games, factions, categories = get_product_information_from_product_code(global_pack_code)
 
-        dist_item.product = product
-        dist_item.save()
-        set_product_dates_and_listed(product, row.get('Release Date'), row.get('Order From'))
-        product.order_cutoff_for_shops_date = product.release_date - datetime.timedelta(days=18)
-        update_product_information(factions, games, maprice, msrp, product, publisher, short_code,
-                                   global_pack_code, barcode=None if pack_quantity else barcode)  # Calls product.save
-        item = create_valhalla_item(product, price=maprice)
-        if item:
-            item.enable_restock_alert = True
-            item.low_inventory_alert_threshold = 0
-            item.allow_backorders = True
-            item.preallocated = True
-            item.save()
-            print(product, product.release_date, item)
-        if release_date is None or release_date < product.release_date:
-            release_date = product.release_date
+            product_barcode = None if pack_quantity or (
+                barcode and Product.objects.filter(barcode=barcode).exists()
+            ) else barcode
+            with transaction.atomic():
+                product = create_product(product_barcode, factions, games, name, short_code)
+
+                dist_item.product = product
+                dist_item.save()
+                set_product_dates_and_listed(product, row.get('Release Date'), row.get('Order From'))
+                product.order_cutoff_for_shops_date = product.release_date - datetime.timedelta(days=18)
+                update_product_information(factions, games, maprice, msrp, product, publisher, short_code,
+                                           global_pack_code, barcode=product_barcode)  # Calls product.save
+                item = create_valhalla_item(product, price=maprice)
+                if item:
+                    item.enable_restock_alert = True
+                    item.low_inventory_alert_threshold = 0
+                    item.allow_backorders = True
+                    item.preallocated = True
+                    item.save()
+                    print(product, product.release_date, item)
+            if release_date is None or release_date < product.release_date:
+                release_date = product.release_date
+        except Exception as e:
+            traceback.print_exc()
+            mail_admins(
+                "Failed to create a Games Workshop release product",
+                f"Could not import product row: {row}\n\nError: {e}\n\n{traceback.format_exc()}",
+                fail_silently=True,
+            )
 
     print(release_date)
     inv_file.save()

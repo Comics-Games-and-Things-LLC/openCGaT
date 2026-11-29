@@ -470,6 +470,135 @@ class GamesWorkshopTestCase(TestCase):
         self.assertEqual(dist_item.quantity_per_pack, 6)
         self.assertEqual(dist_item.product, product)
 
+    def test_read_new_release_summary_creates_products_without_updating_existing(self):
+        import io
+        import pandas as pd
+
+        distributor = Distributor.objects.get_or_create(dist_name="Games Workshop")[0]
+        publisher = Publisher.objects.get_or_create(name="Games Workshop")[0]
+        old_by_sku = Product.objects.create(
+            name="Existing Product By SKU",
+            barcode="5000000000001",
+            publisher=publisher,
+            publisher_short_sku="old-code",
+            msrp=Money(Decimal("12.00"), "USD"),
+            map=Money(Decimal("10.20"), "USD"),
+            release_date=datetime.date(2020, 1, 1),
+        )
+        old_by_barcode = Product.objects.create(
+            name="Existing Product By Barcode",
+            barcode="5000000000002",
+            publisher=publisher,
+            publisher_short_sku="old-barcode-sku",
+            msrp=Money(Decimal("15.00"), "USD"),
+            map=Money(Decimal("12.75"), "USD"),
+            release_date=datetime.date(2021, 1, 1),
+        )
+        dataframe = pd.DataFrame([
+            {
+                "Product Name": "New Product With Existing SKU",
+                "Short Sales Code": "old-code",
+                "Complete Barcode": "5000000000003",
+                "US/$": 36.00,
+                "Global Pack Code": "",
+                "Format": "Single",
+                "Release Date": None,
+                "Order From": None,
+            },
+            {
+                "Product Name": "New Product With Existing Barcode",
+                "Short Sales Code": "new-code",
+                "Complete Barcode": "5000000000002",
+                "US/$": 48.00,
+                "Global Pack Code": "",
+                "Format": "Single",
+                "Release Date": None,
+                "Order From": None,
+            },
+        ])
+        excel_buffer = io.BytesIO()
+        dataframe.to_excel(excel_buffer, index=False)
+        excel_buffer.seek(0)
+        inv_file = DistributorInventoryFile.objects.create(
+            distributor=distributor,
+            file=SimpleUploadedFile("new_releases.xlsx", excel_buffer.read()),
+        )
+
+        games_workshop.read_new_release_summary(inv_file)
+
+        new_by_sku = Product.objects.get(name="New Product With Existing SKU")
+        old_by_sku.refresh_from_db()
+        old_by_barcode.refresh_from_db()
+        self.assertEqual(old_by_sku.name, "Existing Product By SKU")
+        self.assertEqual(old_by_sku.msrp, Money(Decimal("12.00"), "USD"))
+        self.assertEqual(old_by_sku.replaced_by, new_by_sku)
+        self.assertEqual(old_by_barcode.name, "Existing Product By Barcode")
+        self.assertEqual(old_by_barcode.msrp, Money(Decimal("15.00"), "USD"))
+        self.assertIsNone(old_by_barcode.replaced_by)
+
+        self.assertEqual(new_by_sku.publisher_short_sku, "old-code")
+        self.assertEqual(new_by_sku.barcode, "5000000000003")
+        new_by_barcode = Product.objects.get(name="New Product With Existing Barcode")
+        self.assertEqual(new_by_barcode.publisher_short_sku, "new-code")
+        self.assertIsNone(new_by_barcode.barcode)
+
+    @patch("intake.distributors.games_workshop.mail_admins")
+    def test_read_new_release_summary_continues_after_product_creation_failure(self, mock_mail_admins):
+        import io
+        import pandas as pd
+
+        distributor = Distributor.objects.get_or_create(dist_name="Games Workshop")[0]
+        dataframe = pd.DataFrame([
+            {
+                "Product Name": "Product That Fails",
+                "Short Sales Code": "broken",
+                "Complete Barcode": "5000000000004",
+                "US/$": 36.00,
+                "Global Pack Code": "",
+                "Format": "Single",
+                "Release Date": None,
+                "Order From": None,
+            },
+            {
+                "Product Name": "Product After Failure",
+                "Short Sales Code": "working",
+                "Complete Barcode": "5000000000005",
+                "US/$": 48.00,
+                "Global Pack Code": "",
+                "Format": "Single",
+                "Release Date": None,
+                "Order From": None,
+            },
+        ])
+        excel_buffer = io.BytesIO()
+        dataframe.to_excel(excel_buffer, index=False)
+        excel_buffer.seek(0)
+        inv_file = DistributorInventoryFile.objects.create(
+            distributor=distributor,
+            file=SimpleUploadedFile("new_releases.xlsx", excel_buffer.read()),
+        )
+
+        original_create_product = games_workshop.create_product
+
+        def fail_for_one_product(barcode, factions, games, name, short_code, mark_replaced=True):
+            if short_code == "broken":
+                raise RuntimeError("Unable to create product")
+            return original_create_product(barcode, factions, games, name, short_code, mark_replaced)
+
+        with patch("intake.distributors.games_workshop.create_product", side_effect=fail_for_one_product):
+            games_workshop.read_new_release_summary(inv_file)
+
+        self.assertFalse(Product.objects.filter(name="Product That Fails").exists())
+        successful_product = Product.objects.get(name="Product After Failure")
+        failed_dist_item = DistItem.objects.get(distributor=distributor, dist_barcode="5000000000004")
+        successful_dist_item = DistItem.objects.get(distributor=distributor, dist_barcode="5000000000005")
+        self.assertIsNone(failed_dist_item.product)
+        self.assertEqual(successful_dist_item.product, successful_product)
+        self.assertEqual(inv_file.line_count, 2)
+        mock_mail_admins.assert_called_once()
+        self.assertIn("Product That Fails", mock_mail_admins.call_args.args[1])
+        self.assertIn("Unable to create product", mock_mail_admins.call_args.args[1])
+
     @patch("openCGaT.management_util.EmailMessage")
     def test_hide_products_logic(self, mock_email):
         publisher, _ = Publisher.objects.get_or_create(name="Games Workshop")
