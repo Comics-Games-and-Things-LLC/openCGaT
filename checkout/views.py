@@ -2,6 +2,7 @@ import datetime
 import json
 from _decimal import Decimal
 from collections import Counter
+from decimal import InvalidOperation
 from typing import Any
 
 import pytz
@@ -19,7 +20,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 from djmoney.money import Money
 
 import discount_codes.views
@@ -34,6 +35,7 @@ from .forms import PickupForm, EmailForm, BillingAddressForm, PaymentMethodForm,
     TrackingInfoForm, PartnerCommentsForm
 from .models import Cart, CheckoutLine, StripeCustomerId, StripePaymentIntent, other_items_for_customer
 from .serializers import CartSerializer, get_pos_props, get_active_cart, get_pos_cart_list
+from payments.models import StripePayment
 
 
 @csrf_exempt
@@ -374,7 +376,7 @@ def stripe_webhook(request):
         # Invalid payload
         print(e)
         return HttpResponse(status=400)
-    except stripe.error.SignatureVerificationError as e:
+    except stripe.SignatureVerificationError as e:
         # Invalid signature
         print(e)
         return HttpResponse(status=400)
@@ -769,62 +771,196 @@ def pos_mark_complete(request, partner_slug, cart_id):
     return HttpResponse(status=400)
 
 
-def pos_create_stripe_payment(request, partner_slug, cart_id):
+def _pos_terminal_cart(request, partner_slug, cart_id):
     partner = get_partner_or_401(request, partner_slug)
-    cart = Cart.objects.get(id=cart_id)
+    cart = get_object_or_404(Cart, pk=cart_id)
+    if cart.payment_partner_id != partner.id:
+        return partner, None, HttpResponse(status=403)
+    return partner, cart, None
 
-    if cart.payment_partner != partner:
+
+def _pos_terminal_payment(partner, cart, payment_id):
+    payment = get_object_or_404(StripePayment, pk=payment_id, cart=cart)
+    if not payment.terminal_reader_id:
+        return None, None
+    reader = _pos_terminal_reader(partner, payment.terminal_reader_id)
+    if reader is None:
+        return None, None
+    return payment, reader
+
+
+def _pos_terminal_reader(partner, reader_id):
+    if not partner.stripe_location_id:
+        return None
+    try:
+        reader = stripe.terminal.Reader.retrieve(reader_id)
+    except stripe.InvalidRequestError:
+        return None
+    if reader.location != partner.stripe_location_id:
+        return None
+    return reader
+
+
+def _pos_terminal_request_body(request, allow_empty=False):
+    if allow_empty and not request.body:
+        return {}
+    try:
+        body = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _pos_terminal_stripe_error(error):
+    return JsonResponse({"error": str(error)}, status=502)
+
+
+@require_GET
+def pos_terminal_readers(request, partner_slug):
+    partner = get_partner_or_401(request, partner_slug)
+    if not partner.stripe_location_id:
+        return JsonResponse({"readers": []})
+    try:
+        readers = stripe.terminal.Reader.list(location=partner.stripe_location_id, limit=100).data
+    except stripe.StripeError as error:
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse({
+        "readers": [
+            {
+                "id": reader.id,
+                "label": reader.label,
+                "status": reader.status,
+                "device_type": reader.device_type,
+                "simulated": (reader.device_type or "").startswith("simulated_"),
+            }
+            for reader in readers
+        ]
+    })
+
+
+@require_POST
+def pos_terminal_charge(request, partner_slug, cart_id):
+    partner, cart, response = _pos_terminal_cart(request, partner_slug, cart_id)
+    if response:
+        return response
+    body = _pos_terminal_request_body(request)
+    if body is None or "amount" not in body or "reader_id" not in body:
+        return JsonResponse({"error": "An amount and reader_id are required."}, status=400)
+    try:
+        amount = Decimal(str(body["amount"]))
+    except (InvalidOperation, TypeError, ValueError):
+        return JsonResponse({"error": "Invalid payment amount."}, status=400)
+    if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
+        return JsonResponse({"error": "Invalid payment amount."}, status=400)
+    reader_id = body["reader_id"]
+    if not isinstance(reader_id, str) or not reader_id:
+        return JsonResponse({"error": "Invalid reader_id."}, status=400)
+    reader = _pos_terminal_reader(partner, reader_id)
+    if reader is None:
         return HttpResponse(status=403)
 
     if cart.status != cart.SUBMITTED:
         cart.submit()
-
-    customer_id = None
-    if cart.owner:
-        customer_id = StripeCustomerId.objects.get_customer_id(user=cart.owner)
-
-    amount = cart.final_total.amount
-    if request.method == "POST":
-        body = json.loads(request.body.decode('utf-8'))
-        print(body)
-        amount = body['amount']
-
-    intent = stripe.PaymentIntent.create(
-        customer=customer_id,
-        payment_method_types=['card_present'],
-        capture_method='manual',
-        amount=int(amount * 100),
-        currency='usd',
-        description=f"Cart Number {cart.id}",
-    )
-
-    cart.stripepaymentintent_set.create(id=intent.stripe_id, amount_to_pay=amount)
-    return JsonResponse({
-        'client_secret': intent['client_secret'],
-        'publishableAPIKey': settings.STRIPE_PUBLIC_KEY,
-    })
+    payment = None
+    try:
+        payment = StripePayment.create_terminal_payment(cart, Money(amount, "USD"), reader.id)
+        payment.process_on_reader()
+    except stripe.StripeError as error:
+        if payment:
+            try:
+                payment.remote_cancel()
+            except stripe.StripeError:
+                pass
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse({"payment_id": payment.id})
 
 
-def stripe_terminal_connection_token(request, partner_slug):
-    partner = get_partner_or_401(request, partner_slug)
-    connection_token = stripe.terminal.ConnectionToken.create()
-    return JsonResponse({
-        'secret': connection_token.secret
-    })
+@require_GET
+def pos_terminal_status(request, partner_slug, cart_id, payment_id):
+    partner, cart, response = _pos_terminal_cart(request, partner_slug, cart_id)
+    if response:
+        return response
+    payment, reader = _pos_terminal_payment(partner, cart, payment_id)
+    if payment is None:
+        return HttpResponse(status=403)
+    try:
+        status = payment.get_terminal_status(reader=reader)
+        if status["state"] == "succeeded":
+            payment.check_payment()
+    except stripe.StripeError as error:
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse(status)
 
 
-def stripe_capture(request, partner_slug, cart_id=None):
-    partner = get_partner_or_401(request, partner_slug)
-    if request.method == "POST":
-        body = json.loads(request.body.decode('utf-8'))
-        intent = stripe.PaymentIntent.capture(
-            body['id']
-        )
-        print("Payment intent received")
-        payment_intent_object = StripePaymentIntent.objects.get(id=intent.id)
-        payment_intent_object.try_mark_captured()
-        return JsonResponse({'intent': intent})
-    return HttpResponse(status=400)
+@require_POST
+def pos_terminal_retry(request, partner_slug, cart_id, payment_id):
+    partner, cart, response = _pos_terminal_cart(request, partner_slug, cart_id)
+    if response:
+        return response
+    payment, reader = _pos_terminal_payment(partner, cart, payment_id)
+    if payment is None:
+        return HttpResponse(status=403)
+    try:
+        status = payment.get_terminal_status(reader=reader)
+        if status["state"] != "failed":
+            return JsonResponse({"error": "Only a failed payment can be retried."}, status=409)
+        payment.process_on_reader()
+    except stripe.StripeError as error:
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse({"state": "in_progress"})
+
+
+@require_POST
+def pos_terminal_cancel(request, partner_slug, cart_id, payment_id):
+    partner, cart, response = _pos_terminal_cart(request, partner_slug, cart_id)
+    if response:
+        return response
+    payment, reader = _pos_terminal_payment(partner, cart, payment_id)
+    if payment is None:
+        return HttpResponse(status=403)
+    try:
+        status = payment.get_terminal_status(reader=reader)
+        if status["state"] == "succeeded":
+            return JsonResponse({"error": "A succeeded payment cannot be canceled."}, status=409)
+        if status["state"] == "failed":
+            payment.remote_cancel()
+        elif status["state"] != "canceled":
+            payment.cancel_on_reader()
+    except stripe.StripeError as error:
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse({})
+
+
+@require_POST
+def pos_terminal_simulate(request, partner_slug, cart_id, payment_id):
+    partner, cart, response = _pos_terminal_cart(request, partner_slug, cart_id)
+    if response:
+        return response
+    payment, reader = _pos_terminal_payment(partner, cart, payment_id)
+    if payment is None:
+        return HttpResponse(status=403)
+    if not (settings.STRIPE_SECRET_KEY or "").startswith("sk_test_"):
+        return HttpResponse(status=403)
+    if not (reader.device_type or "").startswith("simulated_"):
+        return HttpResponse(status=403)
+
+    body = _pos_terminal_request_body(request, allow_empty=True)
+    if body is None:
+        return JsonResponse({"error": "Invalid request body."}, status=400)
+    card_number = body.get("card_number")
+    params = {"type": "card_present"}
+    if card_number:
+        if not isinstance(card_number, str):
+            return JsonResponse({"error": "Invalid card_number."}, status=400)
+        card_number = card_number.replace(" ", "").replace("-", "")
+        if not card_number.isdigit() or not 12 <= len(card_number) <= 19:
+            return JsonResponse({"error": "Invalid card_number."}, status=400)
+        params["card_present"] = {"number": card_number}
+    try:
+        stripe.terminal.Reader.TestHelpers.present_payment_method(reader.id, **params)
+    except stripe.StripeError as error:
+        return _pos_terminal_stripe_error(error)
+    return JsonResponse({"state": "presented"})
 
 
 def partner_cart_endpoint(request, partner_slug, cart_id=None):
