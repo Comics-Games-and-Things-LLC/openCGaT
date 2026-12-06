@@ -26,6 +26,7 @@ class Partner(models.Model):
     phys_cut = models.FloatField(default=.98)
     digital_cut = models.FloatField(default=.96)
     enable_mto = models.BooleanField(default=False)
+    stripe_location_id = models.CharField(max_length=50, blank=True)
 
     slug = models.SlugField(unique=True, blank=True, max_length=200)
 

@@ -55,12 +55,16 @@ urlpatterns = [
     path('pos/<int:cart_id>/set_code/', pos_set_code, name='pos_set_code'),
 
     path('pos/<int:cart_id>/cash/', pos_pay_cash, name='pos_pay_cash'),
-    path('pos/<int:cart_id>/stripe/', pos_create_stripe_payment, name='pos_create_stripe_payment'),
-
-    path('pos/stripe_terminal_connection_token/', stripe_terminal_connection_token,
-         name='stripe_terminal_connection_token'),
-
-    path('pos/<int:cart_id>/capture/', stripe_capture, name='stripe_capture'),
+    path('pos/terminal/readers/', pos_terminal_readers, name='pos_terminal_readers'),
+    path('pos/<int:cart_id>/terminal/charge/', pos_terminal_charge, name='pos_terminal_charge'),
+    path('pos/<int:cart_id>/terminal/<int:payment_id>/status/', pos_terminal_status,
+         name='pos_terminal_status'),
+    path('pos/<int:cart_id>/terminal/<int:payment_id>/retry/', pos_terminal_retry,
+         name='pos_terminal_retry'),
+    path('pos/<int:cart_id>/terminal/<int:payment_id>/cancel/', pos_terminal_cancel,
+         name='pos_terminal_cancel'),
+    path('pos/<int:cart_id>/terminal/<int:payment_id>/simulate/', pos_terminal_simulate,
+         name='pos_terminal_simulate'),
 
     path('pre_and_back_orders/', all_pre_and_back_orders, name='partner_pre_and_back_orders'),
     path('tasks/', tasks, name='partner_tasks'),

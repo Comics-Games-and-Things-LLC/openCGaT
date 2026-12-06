@@ -32,7 +32,7 @@ django-treewidget==0.4.4
 django-mathfilters
 
 
-stripe==5.5.0
+stripe==17.1.0
 django-address
 django-mptt~=0.18.0
 
