@@ -1,17 +1,35 @@
 import datetime
+from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
 from django.contrib.sites.models import Site
-from django.test import TestCase
+from django.forms import CheckboxInput
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 from djmoney.money import Money
 
 from checkout.models import Cart
+from digitalitems.forms import AddEditDigital
 from partner.models import Partner
-from shop.forms import FiltersForm
+from shop.forms import AddInventoryItemForm, AddMTOItemForm, FiltersForm
 from shop.models import Product, InventoryItem, Publisher
 from intake.models import Distributor, DistributorInventoryFile, DistributorInventoryLine, DistItem
 from shop.views_api import item_list_filter
+
+
+class ItemCreationFormTests(SimpleTestCase):
+
+    def test_shipping_fee_exemption_is_available_for_physical_items_only(self):
+        inventory_form = AddInventoryItemForm(partner=None, product=None)
+        mto_form = AddMTOItemForm()
+        digital_form = AddEditDigital(partner=SimpleNamespace(default_download_all=False))
+
+        for form in (inventory_form, mto_form):
+            self.assertIn('shipping_fee_exempt', form.fields)
+            self.assertEqual(form.fields['shipping_fee_exempt'].label, 'Exempt from shipping fee')
+            self.assertIsInstance(form.fields['shipping_fee_exempt'].widget, CheckboxInput)
+
+        self.assertNotIn('shipping_fee_exempt', digital_form.fields)
 
 
 class StatusTestCases(TestCase):

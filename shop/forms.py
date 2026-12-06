@@ -98,10 +98,12 @@ class AddInventoryItemForm(forms.ModelForm):
         model = InventoryItem
         fields = ['current_inventory', 'preallocated_inventory', 'allow_backorders',
                   'price', 'default_price', 'in_store_only_price',
+                  'shipping_fee_exempt',
                   'max_per_cart',
                   'featured', 'preallocated', 'allow_extra_preorders',
                   'enable_restock_alert', 'low_inventory_alert_threshold',
                   ]
+        labels = {'shipping_fee_exempt': 'Exempt from shipping fee'}
 
     def __init__(self, *args, **kwargs):
         partner = kwargs.pop('partner')
@@ -248,7 +250,8 @@ class AddMTOItemForm(forms.ModelForm):
     class Meta:
         model = MadeToOrder
         fields = ['needs_quote', 'digital_purchase_necessary', 'approx_lead', 'current_inventory', 'price',
-                  'default_price', 'external_url']
+                  'default_price', 'shipping_fee_exempt', 'external_url']
+        labels = {'shipping_fee_exempt': 'Exempt from shipping fee'}
 
 
 class CreateCustomChargeForm(forms.ModelForm):

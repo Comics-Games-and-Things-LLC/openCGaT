@@ -94,6 +94,38 @@ class CheckoutTestCase(TestCase):
                 self.assertEqual(cart.final_ship, Money("5.50", 'USD'))
                 self.assertEqual(cart.final_total, Money("11.50", 'USD'))
 
+    def test_exempt_physical_items_do_not_charge_shipping(self):
+        cart = Cart.objects.get(email="Test@comicsgamesandthings.com")
+        for line in cart.lines.all():
+            line.item.shipping_fee_exempt = True
+            line.item.save()
+
+        cart.shipping_address = None
+        self.assertTrue(cart.is_shipping_required())
+        self.assertFalse(cart.is_shipping_set())
+        self.assertEqual(cart.get_shipping(), Money(0, "USD"))
+
+    def test_mixed_exempt_and_non_exempt_items_charge_shipping(self):
+        cart = Cart.objects.get(email="Test@comicsgamesandthings.com")
+        lines = list(cart.lines.order_by('id'))
+        lines[0].item.shipping_fee_exempt = True
+        lines[0].item.save()
+        lines[1].item.shipping_fee_exempt = False
+        lines[1].item.save()
+
+        with mock.patch('checkout.models.now') as mock_now:
+            mock_now.return_value = datetime.datetime(2026, 5, 31, tzinfo=datetime.timezone.utc)
+            self.assertEqual(cart.get_shipping(), Money(4, "USD"))
+
+    def test_non_exempt_physical_items_keep_standard_shipping_fee(self):
+        cart = Cart.objects.get(email="Test@comicsgamesandthings.com")
+        for line in cart.lines.all():
+            self.assertFalse(line.item.shipping_fee_exempt)
+
+        with mock.patch('checkout.models.now') as mock_now:
+            mock_now.return_value = datetime.datetime(2026, 6, 1, tzinfo=datetime.timezone.utc)
+            self.assertEqual(cart.get_shipping(), Money(5.50, "USD"))
+
     def test_product_open_lines_view(self):
         product = Product.objects.get(name="Test Product")
         partner = Partner.objects.get(name="Test Partner")
