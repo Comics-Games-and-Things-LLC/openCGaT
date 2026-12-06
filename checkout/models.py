@@ -1628,10 +1628,10 @@ class StripePaymentIntent(models.Model):
     @transaction.atomic
     def try_mark_captured(self):
         if not self.captured:
-            intent = stripe.PaymentIntent.retrieve(self.id)
+            intent = stripe.PaymentIntent.retrieve(self.id, expand=["latest_charge"])
             cart = self.cart
             if intent.amount_received > 0:
-                timestamp = intent.charges.data[0].created
+                timestamp = intent.latest_charge.created
                 cart.pay_amount(Money(intent.amount_received / 100.0, "USD"),
                                 timestamp=datetime.datetime.fromtimestamp(timestamp))
                 self.captured = True
@@ -1647,7 +1647,7 @@ class StripePaymentIntent(models.Model):
         try:
             pi = stripe.PaymentIntent.retrieve(self.id)
             return pi
-        except stripe.error.InvalidRequestError:
+        except stripe.InvalidRequestError:
             return  # This prevents the system from breaking when viewing production data with the test API key
 
 

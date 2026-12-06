@@ -25,12 +25,14 @@ interface IPaymentFormProps {
     onClickCollectCardPayments: () => void;
     onClickCollectCashPayments: () => void;
     onClickCancelPayment: () => void
+    onClickRetryPayment: () => void
     onChangeTestCardNumber: (value: string) => void
     onChangeTestPaymentMethod: (value: string) => void
     onClickSubmit: (value: string) => void
     onClickComplete: (value: string) => void
     cashOnly?: boolean
     cancelablePayment: boolean | null
+    retryablePayment: boolean
     workFlowDisabled: boolean | null
     usingSimulator: boolean | null
     cart: ICart
@@ -106,6 +108,20 @@ const PaymentForm: React.FunctionComponent<IPaymentFormProps> = (props: IPayment
                             </Group>
                         </Button>
                         : <></>}
+                    {props.retryablePayment && (
+                        <Button
+                            color="white"
+                            onClick={props.onClickRetryPayment}
+                            justifyContent="left"
+                        >
+                            <Group direction="row">
+                                <Icon icon="card"/>
+                                <Text color="blue" size={14}>
+                                    Retry card payment
+                                </Text>
+                            </Group>
+                        </Button>
+                    )}
                     <Button
                         color="white"
                         onClick={props.onClickCollectCashPayments}

@@ -54,7 +54,7 @@ class Payment(PolymorphicModel):
                   }
         try:
             result.update(self.get_remote_status())
-        except stripe.error.InvalidRequestError:
+        except stripe.InvalidRequestError:
             result["remote_status"] = "Could not properly read payment intent"
         return result
 
@@ -111,6 +111,7 @@ class StripePayment(Payment):
     Stripe payments use a payment intent ID to handle a transaction
     """
     intent_id = models.CharField(max_length=50, unique=True)
+    terminal_reader_id = models.CharField(max_length=50, null=True, blank=True)
 
     def __str__(self):
         text = f"Stripe Payment ({self.id}) Intent {self.intent_id} for {self.requested_payment} from cart {self.cart_id}"
@@ -120,9 +121,63 @@ class StripePayment(Payment):
             text = f"Cancelled {text}"
         return text
 
+    @staticmethod
+    def create_terminal_payment(cart, amount: Money, reader_id) -> "StripePayment":
+        params = {
+            "amount": int(amount.amount * 100),
+            "currency": "usd",
+            "payment_method_types": ["card_present"],
+            "capture_method": "automatic",
+            "description": f"CG&T POS Cart Number: {cart.id}",
+        }
+        if cart.owner:
+            from checkout.models import StripeCustomerId
+
+            params["customer"] = StripeCustomerId.objects.get_customer_id(cart.owner)
+        intent = stripe.PaymentIntent.create(**params)
+        return StripePayment.objects.create(
+            cart=cart,
+            intent_id=intent.id,
+            requested_payment=amount,
+            terminal_reader_id=reader_id,
+        )
+
+    def process_on_reader(self):
+        return stripe.terminal.Reader.process_payment_intent(
+            self.terminal_reader_id,
+            payment_intent=self.intent_id,
+        )
+
+    def get_terminal_status(self, reader=None):
+        intent = stripe.PaymentIntent.retrieve(self.intent_id)
+        if intent.status == "succeeded":
+            return {"state": "succeeded", "message": ""}
+        if intent.status == "canceled":
+            return {"state": "canceled", "message": ""}
+
+        if reader is None:
+            reader = stripe.terminal.Reader.retrieve(self.terminal_reader_id)
+        action = getattr(reader, "action", None)
+        process_action = getattr(action, "process_payment_intent", None)
+        if hasattr(process_action, "get"):
+            action_intent_id = process_action.get("payment_intent")
+        else:
+            action_intent_id = getattr(process_action, "payment_intent", process_action)
+        if (action and action.type == "process_payment_intent"
+                and action_intent_id == self.intent_id and action.status == "failed"):
+            return {
+                "state": "failed",
+                "message": getattr(action, "failure_message", None) or "Payment failed.",
+            }
+        return {"state": "in_progress", "message": ""}
+
+    def cancel_on_reader(self):
+        stripe.terminal.Reader.cancel_action(self.terminal_reader_id)
+        self.remote_cancel()
+
     def check_payment(self):
         if not self.collected and not self.cancelled:
-            intent = stripe.PaymentIntent.retrieve(self.intent_id)
+            intent = stripe.PaymentIntent.retrieve(self.intent_id, expand=["latest_charge"])
             if intent.amount_received > 0:
                 if not (intent.amount_received + 1 >= self.amount_cents >= intent.amount_received - 1):
                     mail.mail_admins("Cart {} has mismatched collected amount!".format(self.cart_id),
@@ -133,7 +188,7 @@ class StripePayment(Payment):
                                          self.amount_cents) +
                                              " and stripe collected {}".format(intent.amount)
                                      )
-                timestamp = intent.charges.data[0].created
+                timestamp = intent.latest_charge.created
                 self.mark_collected(datetime.datetime.fromtimestamp(timestamp))
                 self.apply_to_cart()
 
@@ -143,7 +198,7 @@ class StripePayment(Payment):
         amount_cents = int(amount * 100)
         intent = stripe.PaymentIntent.retrieve(str(intent_id))
         if intent.amount != amount_cents:
-            intent.modify(intent.id, amount=amount_cents)
+            stripe.PaymentIntent.modify(intent.id, amount=amount_cents)
 
     def update_intent(self):
         StripePayment.update_remote_intent(self.intent_id, self.cart)
@@ -182,7 +237,7 @@ class StripePayment(Payment):
 
     @staticmethod
     def get_create_or_update_intent_for_cart(cart):
-        existing_payments = StripePayment.objects.filter(cart=cart)
+        existing_payments = StripePayment.objects.filter(cart=cart, terminal_reader_id__isnull=True)
         if existing_payments.count() > 1:
             for intent_db in existing_payments:
                 intent_db.remote_cancel()

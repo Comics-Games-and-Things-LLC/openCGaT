@@ -17,11 +17,11 @@ class Command(BaseCommand):
             try:
                 for intent in cart.stripepaymentintent_set.all():
                     print(intent)
-                    si = stripe.PaymentIntent.retrieve(intent.id)
+                    si = stripe.PaymentIntent.retrieve(intent.id, expand=["latest_charge"])
                     cart = intent.cart
                     original_date_paid = cart.date_paid
                     if si.amount_received > 0:
-                        timestamp = si.charges.data[0].created
+                        timestamp = si.latest_charge.created
                         cart.date_paid = datetime.datetime.fromtimestamp(timestamp)
                         cart.save()
                         if original_date_paid != cart.date_paid:

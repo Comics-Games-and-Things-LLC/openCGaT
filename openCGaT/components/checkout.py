@@ -18,6 +18,7 @@ STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY")
 STRIPE_ENDPOINT_SECRET = os.getenv("STRIPE_ENDPOINT_SECRET")
 
 stripe.api_key = STRIPE_SECRET_KEY
+stripe.api_version = "2026-11-18.endive"
 
 PAYPAL_ENDPOINT = os.getenv("PAYPAL_ENDPOINT")
 PAYPAL_CLIENT_ID = os.getenv("PAYPAL_CLIENT_ID")

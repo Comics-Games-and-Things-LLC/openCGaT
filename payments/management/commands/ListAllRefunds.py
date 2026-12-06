@@ -15,7 +15,7 @@ class Command(BaseCommand):
             refund_amount = None
             try:
                 refund_amount = payment.get_refunded_amount()
-            except stripe.error.InvalidRequestError:
+            except stripe.InvalidRequestError:
                 pass
                 # print("You attempted to access a payment request from live mode in test mode")
             if refund_amount:

@@ -13,9 +13,13 @@ import Section from "../components/Section/Section.jsx";
 // @ts-ignore
 import Text from "../components/Text/Text.jsx";
 
-import {Reader} from "@stripe/terminal-js";
+import {TerminalReader} from "../../POSClient";
 
-const ConnectionInfo: React.FunctionComponent<{ reader: Reader, onClickDisconnect: any }> = (props): JSX.Element => {
+const ConnectionInfo: React.FunctionComponent<{
+    reader: TerminalReader | null;
+    onClickClear: () => void;
+    clearDisabled: boolean;
+}> = (props): JSX.Element => {
     let content = props.reader ? (
         <Group
             direction="row"
@@ -29,11 +33,14 @@ const ConnectionInfo: React.FunctionComponent<{ reader: Reader, onClickDisconnec
                   <Icon icon="keypad"/>
                 </span>
                 <Text truncate color="dark" size={14}>
-                    {props.reader.label}
+                    {props.reader.label || props.reader.id}
+                </Text>
+                <Text color="lightGrey" size={12}>
+                    {props.reader.status === "online" ? "Online" : "Offline"}
                 </Text>
             </Group>
-            <Button color="text" onClick={props.onClickDisconnect}>
-                Disconnect
+            <Button color="text" onClick={props.onClickClear} disabled={props.clearDisabled}>
+                Clear selection
             </Button>
         </Group>
     ) : (
@@ -42,7 +49,7 @@ const ConnectionInfo: React.FunctionComponent<{ reader: Reader, onClickDisconnec
                 <Icon icon="keypad"/>
               </span>
             <Text color="lightGrey" size={14}>
-                No reader connected
+                No reader selected
             </Text>
         </Group>
     )

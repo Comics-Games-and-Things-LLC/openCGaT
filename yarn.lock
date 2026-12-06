@@ -2576,7 +2576,6 @@ __metadata:
     "@reduxjs/toolkit": ^1.6.0
     "@stripe/react-stripe-js": ^1.10.0
     "@stripe/stripe-js": ^1.35.0
-    "@stripe/terminal-js": ^0.8.0
     "@types/bootstrap": ^5.1.12
     "@types/downloadjs": ^1.4.3
     "@types/dropzone": ^5.7.4
@@ -2931,13 +2930,6 @@ __metadata:
   version: 1.54.0
   resolution: "@stripe/stripe-js@npm:1.54.0"
   checksum: b5108ac03e367212d584fe5fde2fe56909c968eb04f616fcfd983378bcd0903209e40fd37866cbea1337d231ac9291419d600b5146334c6bd49d3b6bb71a84f2
-  languageName: node
-  linkType: hard
-
-"@stripe/terminal-js@npm:^0.8.0":
-  version: 0.8.0
-  resolution: "@stripe/terminal-js@npm:0.8.0"
-  checksum: 4a963d42dceb4c8a1822d612370bf86f3ecb2fe533ad00e92ca994f233867c6c643f10b73cf1293c81daf3146996e1909ae876fdf3482cba0abb98f6cb6adb4d
   languageName: node
   linkType: hard
 
