@@ -126,7 +126,9 @@ class StripePayment(Payment):
         params = {
             "amount": int(amount.amount * 100),
             "currency": "usd",
-            "payment_method_types": ["card_present"],
+            'allowed_payment_method_types': [
+                'card_present',
+            ],
             "capture_method": "automatic",
             "description": f"CG&T POS Cart Number: {cart.id}",
         }

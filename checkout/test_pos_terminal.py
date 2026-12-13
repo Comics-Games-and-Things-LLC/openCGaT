@@ -55,7 +55,8 @@ class POSTerminalViewTests(TestCase):
 
     def test_readers_returns_location_readers(self):
         reader = self.reader()
-        with patch("checkout.views.stripe.terminal.Reader.list", return_value=SimpleNamespace(data=[reader])) as list_readers:
+        with patch("checkout.views.stripe.terminal.Reader.list",
+                   return_value=SimpleNamespace(data=[reader])) as list_readers:
             response = self.client.get(self.url("pos_terminal_readers"))
 
         self.assertEqual(response.status_code, 200)
@@ -97,7 +98,7 @@ class POSTerminalViewTests(TestCase):
         create_intent.assert_called_once_with(
             amount=1050,
             currency="usd",
-            payment_method_types=["card_present"],
+            allowed_payment_method_types=["card_present"],
             capture_method="automatic",
             description=f"CG&T POS Cart Number: {self.cart.id}",
         )

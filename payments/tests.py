@@ -50,7 +50,7 @@ class StripePaymentTerminalTests(TestCase):
         create_intent.assert_called_once_with(
             amount=400,
             currency="usd",
-            payment_method_types=["card_present"],
+            allowed_payment_method_types=["card_present"],
             capture_method="automatic",
             description=f"CG&T POS Cart Number: {self.cart.id}",
             customer="cus_terminal",
@@ -71,14 +71,14 @@ class StripePaymentTerminalTests(TestCase):
         create_intent.assert_any_call(
             amount=400,
             currency="usd",
-            payment_method_types=["card_present"],
+            allowed_payment_method_types=["card_present"],
             capture_method="automatic",
             description=f"CG&T POS Cart Number: {self.cart.id}",
         )
         create_intent.assert_any_call(
             amount=600,
             currency="usd",
-            payment_method_types=["card_present"],
+            allowed_payment_method_types=["card_present"],
             capture_method="automatic",
             description=f"CG&T POS Cart Number: {self.cart.id}",
         )
@@ -165,7 +165,8 @@ class StripePaymentOnlineLookupTests(TestCase):
             terminal_reader_id="tmr_reader",
         )
 
-        with patch("payments.models.stripe.PaymentIntent.create", return_value=SimpleNamespace(id="pi_online")) as create_intent:
+        with patch("payments.models.stripe.PaymentIntent.create",
+                   return_value=SimpleNamespace(id="pi_online")) as create_intent:
             online_payment = StripePayment.get_create_or_update_intent_for_cart(cart)
 
         create_intent.assert_called_once()
