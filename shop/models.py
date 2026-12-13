@@ -553,6 +553,8 @@ class Item(RepresentationMixin, PolymorphicModel):
     price = MoneyField(max_digits=19, decimal_places=2, default_currency='USD')
     enable_discounts = models.BooleanField(default=True)
     shipping_fee_exempt = models.BooleanField(default=False)
+    pin_at_pos = models.BooleanField("Pin at POS", default=False,
+                                     help_text="Show this item in the pinned items sidebar at the POS")
     in_store_only_price = MoneyField(max_digits=19, decimal_places=2, default_currency='USD', blank=True, null=True)
 
     main_image = models.ForeignKey('ProductImage', on_delete=models.SET_NULL, blank=True, null=True)

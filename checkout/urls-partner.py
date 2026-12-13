@@ -47,6 +47,7 @@ urlpatterns = [
     path('pos/<int:cart_id>/remove/<int:item_id>/', partner_remove_line,
          name='pos_remove_line'),
     path('pos/<int:cart_id>/add/<barcode>/', pos_add_item, name='pos_add_item'),
+    path('pos/<int:cart_id>/add_pinned/<int:item_id>/', pos_add_pinned_item, name='pos_add_pinned_item'),
     path('pos/<int:cart_id>/add_custom/', pos_add_custom, name='pos_add_custom'),
     path('pos/<int:cart_id>/set_owner/', pos_set_owner, name='pos_set_owner'),
     path('pos/<int:cart_id>/suggest_owner/', pos_suggest_owner, name='pos_suggest_owner'),

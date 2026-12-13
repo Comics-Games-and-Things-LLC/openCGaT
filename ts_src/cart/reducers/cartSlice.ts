@@ -258,6 +258,25 @@ export const addNewPOSItem = createAsyncThunk<// Return type of the payload crea
     }
 )
 
+export const addPinnedPOSItem = createAsyncThunk<// Return type of the payload creator
+    object,
+    // First argument to the payload creator
+    number,
+    // Types for ThunkAPI
+    {
+        state: RootState;
+    }>(
+    "cart/addPinnedPOSItem",
+    async (itemID: number, {getState, dispatch}) => {
+        const pos = getState().cart.pos;
+        let response = await fetch(`${pos.url}/${pos.active_cart.id}/add_pinned/${itemID}/`)
+        if (!response.ok) {
+            dispatch(errorAdded(`Could not add pinned item ${itemID}`));
+        }
+        return dispatch(updatePOSCart());
+    }
+)
+
 interface AddCustomPOSItemProps {
     description: string;
     price: Number;

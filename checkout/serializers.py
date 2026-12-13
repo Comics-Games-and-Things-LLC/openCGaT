@@ -284,7 +284,18 @@ def get_pos_props(partner, cart_id=None):
     }
     props.update(get_active_cart(cart_id))
     props.update(get_pos_cart_list(partner))
+    props.update(get_pos_pinned_items(partner))
     return props
+
+
+def get_pos_pinned_items(partner):
+    items = Item.objects.filter(partner=partner, pin_at_pos=True).select_related('product') \
+        .order_by('product__name', 'id')
+    return {'pinned_items': [{'id': item.id,
+                              'name': item.product.name,
+                              'price': float(item.price.amount),
+                              'type': item.get_type(),
+                              } for item in items]}
 
 
 def get_active_cart(cart_id=None):
