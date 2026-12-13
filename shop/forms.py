@@ -98,7 +98,7 @@ class AddInventoryItemForm(forms.ModelForm):
         model = InventoryItem
         fields = ['current_inventory', 'preallocated_inventory', 'allow_backorders',
                   'price', 'default_price', 'in_store_only_price',
-                  'shipping_fee_exempt',
+                  'shipping_fee_exempt', 'pin_at_pos',
                   'max_per_cart',
                   'featured', 'preallocated', 'allow_extra_preorders',
                   'enable_restock_alert', 'low_inventory_alert_threshold',
@@ -250,7 +250,7 @@ class AddMTOItemForm(forms.ModelForm):
     class Meta:
         model = MadeToOrder
         fields = ['needs_quote', 'digital_purchase_necessary', 'approx_lead', 'current_inventory', 'price',
-                  'default_price', 'shipping_fee_exempt', 'external_url']
+                  'default_price', 'shipping_fee_exempt', 'pin_at_pos', 'external_url']
         labels = {'shipping_fee_exempt': 'Exempt from shipping fee'}
 
 

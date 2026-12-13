@@ -632,6 +632,12 @@ def pos_add_item(request, partner_slug, cart_id, barcode):
     in_stock = items.filter(current_inventory__gt=0)
     item = in_stock.first() if in_stock.exists() else items.last()
 
+    add_item_to_pos_cart(cart, item)
+
+    return HttpResponse(status=200)
+
+
+def add_item_to_pos_cart(cart, item):
     if cart.is_submitted:
         old_at_pos = cart.at_pos
         cart.at_pos = True
@@ -650,6 +656,14 @@ def pos_add_item(request, partner_slug, cart_id, barcode):
     else:
         cart.add_item(item)
 
+
+def pos_add_pinned_item(request, partner_slug, cart_id, item_id):
+    partner = get_partner_or_401(request, partner_slug)
+    cart = get_object_or_404(Cart, id=cart_id)
+    if cart.is_paid or cart.is_cancelled:
+        return HttpResponseNotFound()
+    item = get_object_or_404(Item, id=item_id, partner=partner, pin_at_pos=True)
+    add_item_to_pos_cart(cart, item)
     return HttpResponse(status=200)
 
 
