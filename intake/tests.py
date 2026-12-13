@@ -489,14 +489,14 @@ class GamesWorkshopTestCase(TestCase):
             name="Existing Product By Barcode",
             barcode="5000000000002",
             publisher=publisher,
-            publisher_short_sku="old-barcode-sku",
+            publisher_short_sku="code-sku",
             msrp=Money(Decimal("15.00"), "USD"),
             map=Money(Decimal("12.75"), "USD"),
             release_date=datetime.date(2021, 1, 1),
         )
         dataframe = pd.DataFrame([
             {
-                "Product Name": "New Product With Existing SKU",
+                "Product Name": "new product with existing SKU",
                 "Short Sales Code": "old-code",
                 "Complete Barcode": "5000000000003",
                 "US/$": 36.00,
@@ -526,7 +526,7 @@ class GamesWorkshopTestCase(TestCase):
 
         games_workshop.read_new_release_summary(inv_file)
 
-        new_by_sku = Product.objects.get(name="New Product With Existing SKU")
+        new_by_sku = Product.objects.get(name="New Product With Existing Sku")
         old_by_sku.refresh_from_db()
         old_by_barcode.refresh_from_db()
         self.assertEqual(old_by_sku.name, "Existing Product By SKU")
@@ -550,7 +550,7 @@ class GamesWorkshopTestCase(TestCase):
         distributor = Distributor.objects.get_or_create(dist_name="Games Workshop")[0]
         dataframe = pd.DataFrame([
             {
-                "Product Name": "Product That Fails",
+                "Product Name": "product that fails",
                 "Short Sales Code": "broken",
                 "Complete Barcode": "5000000000004",
                 "US/$": 36.00,
@@ -560,7 +560,7 @@ class GamesWorkshopTestCase(TestCase):
                 "Order From": None,
             },
             {
-                "Product Name": "Product After Failure",
+                "Product Name": "product after failure",
                 "Short Sales Code": "working",
                 "Complete Barcode": "5000000000005",
                 "US/$": 48.00,
@@ -580,15 +580,15 @@ class GamesWorkshopTestCase(TestCase):
 
         original_create_product = games_workshop.create_product
 
-        def fail_for_one_product(barcode, factions, games, name, short_code, mark_replaced=True):
+        def fail_for_one_product(barcode, factions, games, name, short_code):
             if short_code == "broken":
                 raise RuntimeError("Unable to create product")
-            return original_create_product(barcode, factions, games, name, short_code, mark_replaced)
+            return original_create_product(barcode, factions, games, name, short_code)
 
         with patch("intake.distributors.games_workshop.create_product", side_effect=fail_for_one_product):
             games_workshop.read_new_release_summary(inv_file)
 
-        self.assertFalse(Product.objects.filter(name="Product That Fails").exists())
+        self.assertFalse(Product.objects.filter(publisher_short_sku="broken").exists())
         successful_product = Product.objects.get(name="Product After Failure")
         failed_dist_item = DistItem.objects.get(distributor=distributor, dist_barcode="5000000000004")
         successful_dist_item = DistItem.objects.get(distributor=distributor, dist_barcode="5000000000005")
@@ -596,7 +596,7 @@ class GamesWorkshopTestCase(TestCase):
         self.assertEqual(successful_dist_item.product, successful_product)
         self.assertEqual(inv_file.line_count, 2)
         mock_mail_admins.assert_called_once()
-        self.assertIn("Product That Fails", mock_mail_admins.call_args.args[1])
+        self.assertIn("product that fails", mock_mail_admins.call_args.args[1])
         self.assertIn("Unable to create product", mock_mail_admins.call_args.args[1])
 
     @patch("openCGaT.management_util.EmailMessage")
