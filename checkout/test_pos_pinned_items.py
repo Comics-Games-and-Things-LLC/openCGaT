@@ -80,3 +80,61 @@ class POSPinnedItemsTest(TestCase):
                                                          'cart_id': cart.id, 'item_id': item.id})
             self.assertEqual(self.client.get(url).status_code, 404)
         self.assertEqual(cart.lines.count(), 0)
+
+    def test_search_finds_any_item_for_partner_only(self):
+        url = reverse('pos_search_items', kwargs={'partner_slug': self.partner.slug})
+        response = self.client.get(url, {'q': 'product'})
+        self.assertEqual(response.status_code, 200)
+        results = response.json()['results']
+        self.assertEqual({i['id'] for i in results}, {self.pinned.id, self.unpinned.id})
+        by_id = {i['id']: i for i in results}
+        self.assertTrue(by_id[self.pinned.id]['pinned'])
+        self.assertFalse(by_id[self.unpinned.id]['pinned'])
+
+    def test_search_filters_by_name_and_handles_empty_query(self):
+        url = reverse('pos_search_items', kwargs={'partner_slug': self.partner.slug})
+        self.assertEqual([i['id'] for i in self.client.get(url, {'q': 'unpinned'}).json()['results']],
+                         [self.unpinned.id])
+        self.assertEqual(self.client.get(url, {'q': 'nothing matches'}).json()['results'], [])
+        self.assertEqual(self.client.get(url, {'q': '  '}).json()['results'], [])
+
+    def test_search_by_barcode(self):
+        self.unpinned.product.barcode = "123456789"
+        self.unpinned.product.save()
+        url = reverse('pos_search_items', kwargs={'partner_slug': self.partner.slug})
+        self.assertEqual([i['id'] for i in self.client.get(url, {'q': '123456789'}).json()['results']],
+                         [self.unpinned.id])
+
+    def test_add_any_item_to_cart(self):
+        cart = self.make_cart()
+        url = reverse('pos_add_any_item', kwargs={'partner_slug': self.partner.slug,
+                                                  'cart_id': cart.id, 'item_id': self.unpinned.id})
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(cart.lines.filter(item=self.unpinned).count(), 1)
+
+    def test_cannot_add_other_partner_item_via_search_add(self):
+        cart = self.make_cart()
+        url = reverse('pos_add_any_item', kwargs={'partner_slug': self.partner.slug,
+                                                  'cart_id': cart.id, 'item_id': self.other_pinned.id})
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(cart.lines.count(), 0)
+
+    def test_pin_and_unpin_item(self):
+        pin_url = reverse('pos_pin_item', kwargs={'partner_slug': self.partner.slug, 'item_id': self.unpinned.id})
+        response = self.client.post(pin_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['pinned'])
+        self.unpinned.refresh_from_db()
+        self.assertTrue(self.unpinned.pin_at_pos)
+
+        unpin_url = reverse('pos_unpin_item', kwargs={'partner_slug': self.partner.slug, 'item_id': self.unpinned.id})
+        self.assertFalse(self.client.post(unpin_url).json()['pinned'])
+        self.unpinned.refresh_from_db()
+        self.assertFalse(self.unpinned.pin_at_pos)
+
+    def test_pin_requires_post_and_own_partner(self):
+        url = reverse('pos_pin_item', kwargs={'partner_slug': self.partner.slug, 'item_id': self.unpinned.id})
+        self.assertEqual(self.client.get(url).status_code, 405)
+        other_url = reverse('pos_pin_item', kwargs={'partner_slug': self.partner.slug,
+                                                    'item_id': self.other_pinned.id})
+        self.assertEqual(self.client.post(other_url).status_code, 404)

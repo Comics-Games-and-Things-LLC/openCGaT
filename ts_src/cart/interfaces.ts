@@ -124,6 +124,7 @@ export interface IPinnedItem {
     name: string;
     price: number;
     type: string;
+    pinned?: boolean;
 }
 
 export interface IPOSProps {

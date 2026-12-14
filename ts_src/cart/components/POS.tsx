@@ -9,12 +9,14 @@ import CartSelector from "./CartSelector";
 import PinnedItemsSidebar from "./PinnedItemsSidebar";
 import {RootState, useAppDispatch} from "../store";
 import {
+    addAnyPOSItem,
     addCustomPOSItem,
     addNewPOSItem,
     addPinnedPOSItem,
     clearPOSOwner,
     errorsClear,
     setPOS,
+    setPOSItemPinned,
     setPOSOwner,
 } from "../reducers/cartSlice";
 import {useSelector} from "react-redux";
@@ -271,6 +273,9 @@ const POS: React.FunctionComponent<IPOSProps> = (props: IPOSProps): JSX.Element 
                     canAdd={!!(currentStatus.active_cart && currentStatus.active_cart.id &&
                         ["Open", "Submitted"].includes(currentStatus.active_cart.status))}
                     onAdd={(itemID: number) => dispatch(addPinnedPOSItem(itemID))}
+                    searchUrl={`${currentStatus.url}/search_items/`}
+                    onAddAny={(itemID: number) => dispatch(addAnyPOSItem(itemID))}
+                    onSetPinned={(itemID: number, pinned: boolean) => dispatch(setPOSItemPinned({itemID, pinned}))}
                 />
             </div>
         </>

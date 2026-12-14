@@ -288,14 +288,19 @@ def get_pos_props(partner, cart_id=None):
     return props
 
 
+def serialize_pos_item(item):
+    return {'id': item.id,
+            'name': item.product.name,
+            'price': float(item.price.amount),
+            'type': item.get_type(),
+            'pinned': item.pin_at_pos,
+            }
+
+
 def get_pos_pinned_items(partner):
     items = Item.objects.filter(partner=partner, pin_at_pos=True).select_related('product') \
         .order_by('product__name', 'id')
-    return {'pinned_items': [{'id': item.id,
-                              'name': item.product.name,
-                              'price': float(item.price.amount),
-                              'type': item.get_type(),
-                              } for item in items]}
+    return {'pinned_items': [serialize_pos_item(item) for item in items]}
 
 
 def get_active_cart(cart_id=None):
