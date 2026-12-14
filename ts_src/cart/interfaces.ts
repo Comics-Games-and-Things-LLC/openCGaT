@@ -34,6 +34,7 @@ export interface IItem {
 
 export interface IRowProps {
     id: number
+    cartId?: number
     pos: boolean
     item: IItem
     quantity: number

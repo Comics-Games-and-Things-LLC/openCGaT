@@ -103,6 +103,7 @@ const CartBody: React.FunctionComponent<ICartBodyProps> = (props: ICartBodyProps
                     <CartRow
                         key={`${props.cart.id}-${line.id}`}
                         {...line}
+                        cartId={props.cart.id}
                         full={props.full}
                         open={props.cart.open}
                         pos={props.pos}

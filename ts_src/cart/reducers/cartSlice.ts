@@ -22,6 +22,7 @@ if (preloadCartEl)
 
 interface UpdateItemParams {
     id: number;
+    cartId?: number;
     quantity?: number;
     price?: number;
     pos?: boolean;
@@ -165,7 +166,7 @@ export const updateLine = createAsyncThunk<// Return type of the payload creator
         const pos = getState().cart.pos;
         if (payload.pos) {
             return fetch(
-                `${pos.url}/${pos.active_cart.id}/update/${payload.id}/`,
+                `${pos.url}/${payload.cartId ?? pos.active_cart.id}/update/${payload.id}/`,
                 {
                     method: "post",
                     body: JSON.stringify({
