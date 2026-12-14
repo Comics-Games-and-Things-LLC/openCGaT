@@ -30,35 +30,32 @@ const PinnedItemsSidebar: React.FunctionComponent<IPinnedItemsSidebarProps> = (p
     const [collapsed, setCollapsed] = useState<boolean>(narrow)
 
     // Collapse by default when the screen becomes narrow, expand when it becomes wide again.
+    // The user can still toggle the sidebar manually on any screen size.
     useEffect(() => {
         setCollapsed(narrow)
     }, [narrow])
 
     const toggle = () => setCollapsed(!collapsed)
 
-    // On wide screens the sidebar is always shown and cannot be collapsed.
-    const showBody = !narrow || !collapsed
+    const showBody = !collapsed
 
     return (
         <aside id="pos-pinned-items"
                style={{
-                   flex: narrow ? "1 1 100%" : "0 0 14rem",
+                   flex: narrow ? "1 1 100%" : (collapsed ? "0 0 auto" : "0 0 14rem"),
                    minWidth: 0,
                    marginLeft: narrow ? 0 : "1rem",
                    order: narrow ? -1 : 0,
                }}>
-            {narrow && (
-                <button type="button"
-                        className="btn btn-secondary"
-                        aria-expanded={!collapsed}
-                        aria-controls="pos-pinned-items-list"
-                        onClick={toggle}>
-                    {collapsed ? "Show" : "Hide"} Pinned Items ({props.items.length})
-                </button>
-            )}
+            <button type="button"
+                    className="btn btn-secondary"
+                    aria-expanded={!collapsed}
+                    aria-controls="pos-pinned-items-list"
+                    onClick={toggle}>
+                {collapsed ? "Show" : "Hide"} Pinned Items ({props.items.length})
+            </button>
             {showBody && (
-                <div id="pos-pinned-items-list">
-                    {!narrow && <h3>Pinned Items</h3>}
+                <div id="pos-pinned-items-list" style={{marginTop: "0.5rem"}}>
                     {props.items.length === 0 ? (
                         <p>No items are pinned. Enable "Pin at POS" on an item to show it here.</p>
                     ) : (
