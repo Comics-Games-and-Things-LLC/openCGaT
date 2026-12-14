@@ -1,6 +1,6 @@
 import {createAsyncThunk, createSlice} from "@reduxjs/toolkit";
 import getCookie from "../components/get_cookie";
-import {ICart, IItem, IPOSProps} from "../interfaces";
+import {ICart, IItem, IPinnedItem, IPOSProps} from "../interfaces";
 import {RootState} from "../store";
 
 const initialState = {
@@ -22,6 +22,7 @@ if (preloadCartEl)
 
 interface UpdateItemParams {
     id: number;
+    cartId?: number;
     quantity?: number;
     price?: number;
     pos?: boolean;
@@ -165,7 +166,7 @@ export const updateLine = createAsyncThunk<// Return type of the payload creator
         const pos = getState().cart.pos;
         if (payload.pos) {
             return fetch(
-                `${pos.url}/${pos.active_cart.id}/update/${payload.id}/`,
+                `${pos.url}/${payload.cartId ?? pos.active_cart.id}/update/${payload.id}/`,
                 {
                     method: "post",
                     body: JSON.stringify({
@@ -255,6 +256,76 @@ export const addNewPOSItem = createAsyncThunk<// Return type of the payload crea
             dispatch(errorAdded(`Could not add '${payload.barcode}'`));
         }// or check for response.status
         return dispatch(updatePOSCart());
+    }
+)
+
+export const addPinnedPOSItem = createAsyncThunk<// Return type of the payload creator
+    object,
+    // First argument to the payload creator
+    number,
+    // Types for ThunkAPI
+    {
+        state: RootState;
+    }>(
+    "cart/addPinnedPOSItem",
+    async (itemID: number, {getState, dispatch}) => {
+        const pos = getState().cart.pos;
+        let response = await fetch(`${pos.url}/${pos.active_cart.id}/add_pinned/${itemID}/`)
+        if (!response.ok) {
+            dispatch(errorAdded(`Could not add pinned item ${itemID}`));
+        }
+        return dispatch(updatePOSCart());
+    }
+)
+
+// Adds any of the partner's items (e.g. one found via the sidebar search), pinned or not
+export const addAnyPOSItem = createAsyncThunk<// Return type of the payload creator
+    object,
+    // First argument to the payload creator
+    number,
+    // Types for ThunkAPI
+    {
+        state: RootState;
+    }>(
+    "cart/addAnyPOSItem",
+    async (itemID: number, {getState, dispatch}) => {
+        const pos = getState().cart.pos;
+        let response = await fetch(`${pos.url}/${pos.active_cart.id}/add_item/${itemID}/`)
+        if (!response.ok) {
+            dispatch(errorAdded(`Could not add item ${itemID}`));
+        }
+        return dispatch(updatePOSCart());
+    }
+)
+
+interface SetPOSItemPinnedProps {
+    itemID: number;
+    pinned: boolean;
+}
+
+export const setPOSItemPinned = createAsyncThunk<// Return type of the payload creator
+    object,
+    // First argument to the payload creator
+    SetPOSItemPinnedProps,
+    // Types for ThunkAPI
+    {
+        state: RootState;
+    }>(
+    "cart/setPOSItemPinned",
+    async (payload: SetPOSItemPinnedProps, {getState, dispatch}) => {
+        const pos = getState().cart.pos;
+        const action = payload.pinned ? "pin" : "unpin";
+        let response = await fetch(`${pos.url}/item/${payload.itemID}/${action}/`, {
+            method: "post",
+            headers: {"X-CSRFToken": getCookie("csrftoken")},
+        });
+        if (!response.ok) {
+            dispatch(errorAdded(`Could not ${action} item ${payload.itemID}`));
+            return {};
+        }
+        const item = await response.json() as IPinnedItem;
+        dispatch(pinnedItemChanged(item));
+        return item;
     }
 )
 
@@ -402,6 +473,13 @@ export const cartSlice = createSlice({
         setPOSLoading(state) {
             state.pos.loading = true;
         },
+        pinnedItemChanged(state, action) {
+            const item = action.payload as IPinnedItem;
+            const others = (state.pos.pinned_items || []).filter((i) => i.id !== item.id);
+            const updated = item.pinned ? [...others, item] : others;
+            updated.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+            state.pos.pinned_items = updated;
+        },
         setPOS(state, action) {
             state.pos = action.payload as IPOSProps;
         },
@@ -457,6 +535,7 @@ export const {
     setCart,
     setPOS,
     setPOSLoading,
+    pinnedItemChanged,
     setPOSCartID,
     setPopoverOpen,
     addButtonItem,

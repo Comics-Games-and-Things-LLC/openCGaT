@@ -34,7 +34,7 @@ from shop.serializers import ItemSerializer
 from .forms import PickupForm, EmailForm, BillingAddressForm, PaymentMethodForm, ShippingAddressForm, FiltersForm, \
     TrackingInfoForm, PartnerCommentsForm
 from .models import Cart, CheckoutLine, StripeCustomerId, StripePaymentIntent, other_items_for_customer
-from .serializers import CartSerializer, get_pos_props, get_active_cart, get_pos_cart_list
+from .serializers import CartSerializer, get_pos_props, get_active_cart, get_pos_cart_list, serialize_pos_item
 from payments.models import StripePayment
 
 
@@ -632,6 +632,12 @@ def pos_add_item(request, partner_slug, cart_id, barcode):
     in_stock = items.filter(current_inventory__gt=0)
     item = in_stock.first() if in_stock.exists() else items.last()
 
+    add_item_to_pos_cart(cart, item)
+
+    return HttpResponse(status=200)
+
+
+def add_item_to_pos_cart(cart, item):
     if cart.is_submitted:
         old_at_pos = cart.at_pos
         cart.at_pos = True
@@ -650,7 +656,51 @@ def pos_add_item(request, partner_slug, cart_id, barcode):
     else:
         cart.add_item(item)
 
+
+def pos_add_pinned_item(request, partner_slug, cart_id, item_id):
+    partner = get_partner_or_401(request, partner_slug)
+    cart = get_object_or_404(Cart, id=cart_id)
+    if cart.is_paid or cart.is_cancelled:
+        return HttpResponseNotFound()
+    item = get_object_or_404(Item, id=item_id, partner=partner, pin_at_pos=True)
+    add_item_to_pos_cart(cart, item)
     return HttpResponse(status=200)
+
+
+POS_SEARCH_LIMIT = 20
+
+
+def pos_search_items(request, partner_slug):
+    """Search all of the partner's items (pinned or not) by product name or barcode."""
+    partner = get_partner_or_401(request, partner_slug)
+    query = request.GET.get('q', '').strip()
+    if not query:
+        return JsonResponse({'results': []})
+    items = Item.objects.filter(partner=partner).select_related('product')
+    for word in query.split():
+        items = items.filter(Q(product__name__icontains=word) | Q(product__barcode__iexact=word))
+    items = items.order_by('product__name', 'id')[:POS_SEARCH_LIMIT]
+    return JsonResponse({'results': [serialize_pos_item(item) for item in items]})
+
+
+def pos_add_any_item(request, partner_slug, cart_id, item_id):
+    """Add any of the partner's items (found via search) to the cart, whether or not it is pinned."""
+    partner = get_partner_or_401(request, partner_slug)
+    cart = get_object_or_404(Cart, id=cart_id)
+    if cart.is_paid or cart.is_cancelled:
+        return HttpResponseNotFound()
+    item = get_object_or_404(Item, id=item_id, partner=partner)
+    add_item_to_pos_cart(cart, item)
+    return HttpResponse(status=200)
+
+
+@require_POST
+def pos_set_item_pinned(request, partner_slug, item_id, pinned):
+    partner = get_partner_or_401(request, partner_slug)
+    item = get_object_or_404(Item, id=item_id, partner=partner)
+    item.pin_at_pos = bool(pinned)
+    item.save(update_fields=['pin_at_pos'])
+    return JsonResponse(serialize_pos_item(item))
 
 
 def pos_suggest_owner(request, partner_slug, cart_id):

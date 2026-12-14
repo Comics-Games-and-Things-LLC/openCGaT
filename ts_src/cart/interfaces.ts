@@ -34,6 +34,7 @@ export interface IItem {
 
 export interface IRowProps {
     id: number
+    cartId?: number
     pos: boolean
     item: IItem
     quantity: number
@@ -118,9 +119,18 @@ export interface IPartner {
     address_and_hours_info?: string;
 }
 
+export interface IPinnedItem {
+    id: number;
+    name: string;
+    price: number;
+    type: string;
+    pinned?: boolean;
+}
+
 export interface IPOSProps {
     loading?: boolean;
     active_cart?: ICart;
+    pinned_items?: IPinnedItem[];
     open_carts?: [ICart];
     pay_in_store_carts?: [ICart];
     pickup_carts?: [ICart];

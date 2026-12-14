@@ -6,8 +6,19 @@ import {IPOSProps, IUser} from "../interfaces";
 import POSPayment from "./POSPayment"
 import CartBody from "./CartBody";
 import CartSelector from "./CartSelector";
+import PinnedItemsSidebar from "./PinnedItemsSidebar";
 import {RootState, useAppDispatch} from "../store";
-import {addCustomPOSItem, addNewPOSItem, clearPOSOwner, errorsClear, setPOS, setPOSOwner,} from "../reducers/cartSlice";
+import {
+    addAnyPOSItem,
+    addCustomPOSItem,
+    addNewPOSItem,
+    addPinnedPOSItem,
+    clearPOSOwner,
+    errorsClear,
+    setPOS,
+    setPOSItemPinned,
+    setPOSOwner,
+} from "../reducers/cartSlice";
 import {useSelector} from "react-redux";
 import {Autocomplete, TextField} from "@mui/material";
 import getCookie from "./get_cookie";
@@ -170,7 +181,7 @@ const POS: React.FunctionComponent<IPOSProps> = (props: IPOSProps): JSX.Element 
     return (
         <>
             {error_section}
-            <div className="flex flex-row">
+            <div className="flex flex-row" style={{flexWrap: "wrap"}}>
                 <div>
                     <POSPayment
                         base_url={props.url}
@@ -178,7 +189,7 @@ const POS: React.FunctionComponent<IPOSProps> = (props: IPOSProps): JSX.Element 
                     />
                     <CartSelector/>
                 </div>
-                <div>
+                <div style={{flex: "1 1 0", minWidth: 0}}>
                     {currentStatus.active_cart &&
                     currentStatus.active_cart.id ? (
                         <>
@@ -257,6 +268,15 @@ const POS: React.FunctionComponent<IPOSProps> = (props: IPOSProps): JSX.Element 
                         <></>
                     )}
                 </div>
+                <PinnedItemsSidebar
+                    items={currentStatus.pinned_items || []}
+                    canAdd={!!(currentStatus.active_cart && currentStatus.active_cart.id &&
+                        ["Open", "Submitted"].includes(currentStatus.active_cart.status))}
+                    onAdd={(itemID: number) => dispatch(addPinnedPOSItem(itemID))}
+                    searchUrl={`${currentStatus.url}/search_items/`}
+                    onAddAny={(itemID: number) => dispatch(addAnyPOSItem(itemID))}
+                    onSetPinned={(itemID: number, pinned: boolean) => dispatch(setPOSItemPinned({itemID, pinned}))}
+                />
             </div>
         </>
     );

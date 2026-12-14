@@ -1,5 +1,5 @@
 import * as React from "react";
-import {useEffect} from "react";
+import {useEffect, useRef} from "react";
 import {FontAwesomeIcon} from "@fortawesome/react-fontawesome";
 import {faBox, faDownload, faMinusSquare} from "@fortawesome/free-solid-svg-icons";
 import {IItem, IRowProps} from "../interfaces";
@@ -10,6 +10,8 @@ import {removeFromCart, updateLine} from "../reducers/cartSlice";
 
 const CartRow: React.FunctionComponent<IRowProps> = (props: IRowProps): JSX.Element => {
     const dispatch = useAppDispatch();
+    const updateTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingUpdate = useRef<{quantity?: number; price?: number}>({});
 
     let qty_id = "qty_" + props.item.id
     let price_id = "price_" + props.price_per_unit_override
@@ -20,23 +22,46 @@ const CartRow: React.FunctionComponent<IRowProps> = (props: IRowProps): JSX.Elem
 
     const handleUpdateQuantity = (item_id: number, event: React.ChangeEvent<HTMLInputElement>) => {
         let quantity = event.target.value as unknown as number
-        dispatch(updateLine({
-            id: item_id,
-            quantity: quantity,
-            pos: props.pos
-        }));
+        if (props.pos) {
+            pendingUpdate.current.quantity = quantity;
+            schedulePOSUpdate(item_id);
+        } else {
+            dispatch(updateLine({
+                id: item_id,
+                quantity: quantity,
+                pos: props.pos
+            }));
+        }
     }
 
     const handleUpdatePrice = (item_id: number, event: React.ChangeEvent<HTMLInputElement>) => {
         let price = event.target.value as unknown as number
-        dispatch(updateLine({
-            id: item_id,
-            price: price,
-            pos: props.pos
-        }));
+        pendingUpdate.current.price = price;
+        schedulePOSUpdate(item_id);
+    }
+
+    const schedulePOSUpdate = (item_id: number) => {
+        if (updateTimeout.current) {
+            clearTimeout(updateTimeout.current);
+        }
+        updateTimeout.current = setTimeout(() => {
+            updateTimeout.current = null;
+            dispatch(updateLine({
+                id: item_id,
+                ...pendingUpdate.current,
+                cartId: props.cartId,
+                pos: props.pos
+            }));
+            pendingUpdate.current = {};
+        }, 300);
     }
 
     const handleRemoveFromCart = (item: IItem, event: React.MouseEvent<HTMLElement, MouseEvent>) => {
+        if (updateTimeout.current) {
+            clearTimeout(updateTimeout.current);
+            updateTimeout.current = null;
+        }
+        pendingUpdate.current = {};
         dispatch(
             removeFromCart({id: item.id, pos: props.pos})
         );
