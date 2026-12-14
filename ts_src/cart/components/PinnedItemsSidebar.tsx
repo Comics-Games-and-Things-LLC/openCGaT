@@ -31,7 +31,7 @@ const useIsNarrow = (): boolean => {
 
 const PinnedItemsSidebar: React.FunctionComponent<IPinnedItemsSidebarProps> = (props): JSX.Element => {
     const narrow = useIsNarrow()
-    const [collapsed, setCollapsed] = useState<boolean>(narrow)
+    const [collapsed, setCollapsed] = useState<boolean>(true)
     const [query, setQuery] = useState<string>("")
     const [results, setResults] = useState<IPinnedItem[]>([])
     const [searching, setSearching] = useState<boolean>(false)
@@ -73,12 +73,6 @@ const PinnedItemsSidebar: React.FunctionComponent<IPinnedItemsSidebarProps> = (p
 
     const pinnedIDs = new Set(props.items.map((item) => item.id))
 
-    // Collapse by default when the screen becomes narrow, expand when it becomes wide again.
-    // The user can still toggle the sidebar manually on any screen size.
-    useEffect(() => {
-        setCollapsed(narrow)
-    }, [narrow])
-
     const toggle = () => setCollapsed(!collapsed)
 
     const showBody = !collapsed
@@ -86,17 +80,34 @@ const PinnedItemsSidebar: React.FunctionComponent<IPinnedItemsSidebarProps> = (p
     return (
         <aside id="pos-pinned-items"
                style={{
-                   flex: narrow ? "1 1 100%" : (collapsed ? "0 0 auto" : "0 0 14rem"),
-                   minWidth: 0,
-                   marginLeft: narrow ? 0 : "1rem",
+                   flex: collapsed ? "0 0 0" : (narrow ? "1 1 100%" : "0 0 14rem"),
+                   minWidth: collapsed ? 0 : undefined,
+                   marginLeft: collapsed || narrow ? 0 : "1rem",
                    order: narrow ? -1 : 0,
                }}>
             <button type="button"
                     className="btn btn-secondary"
                     aria-expanded={!collapsed}
                     aria-controls="pos-pinned-items-list"
+                    aria-label={collapsed ? `Show pinned items (${props.items.length})` : undefined}
+                    title={collapsed ? "Show pinned items" : undefined}
+                    style={collapsed ? {
+                        position: "fixed",
+                        right: 0,
+                        top: "50%",
+                        transform: "translateY(-50%)",
+                        zIndex: 1050,
+                        borderTopRightRadius: 0,
+                        borderBottomRightRadius: 0,
+                    } : undefined}
                     onClick={toggle}>
-                {collapsed ? "Show" : "Hide"} Pinned Items ({props.items.length})
+                {collapsed ? (
+                    <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none"
+                         viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                              d="M4 5h16v14H4zM9 5v14"/>
+                    </svg>
+                ) : `Hide Pinned Items (${props.items.length})`}
             </button>
             {showBody && (
                 <div id="pos-pinned-items-list" style={{marginTop: "0.5rem"}}>
