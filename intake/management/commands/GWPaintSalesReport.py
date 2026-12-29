@@ -102,7 +102,20 @@ def _is_trade_paint(product_code, description):
     return "paint" in description and "brush" not in description
 
 
-def _product_matches(product_code=None, shortcode=None, barcode=None):
+def _is_air_name(name):
+    return "air" in (name or "").casefold()
+
+
+def _filter_air_products(products, descriptions):
+    air_values = {_is_air_name(description) for description in descriptions if description}
+    if len(air_values) == 1:
+        if air_values.pop():
+            return products.filter(name__icontains="air")
+        return products.exclude(name__icontains="air")
+    return products
+
+
+def _product_matches(product_code=None, shortcode=None, barcode=None, description=None):
     matches = Product.objects.none()
     if barcode:
         matches = matches | Product.objects.filter(barcode__iexact=barcode)
@@ -116,6 +129,15 @@ def _product_matches(product_code=None, shortcode=None, barcode=None):
             publisher__name__iexact="Games Workshop",
             publisher_short_sku__iexact=shortcode,
         )
+    description = _clean_value(description)
+    if description:
+        paint_name = description.split(":", 1)[-1].split("(", 1)[0].strip()
+        if ":" in description and paint_name:
+            matches = matches | Product.objects.filter(
+                publisher__name__iexact="Games Workshop",
+                name__icontains=paint_name,
+            )
+        matches = _filter_air_products(matches, [description])
     return matches.distinct()
 
 
@@ -264,7 +286,11 @@ class Command(BaseCommand):
                 shortcode_groups[shortcode]["source_short_codes"].add(shortcode)
                 if description:
                     shortcode_groups[shortcode]["descriptions"].add(description)
-            products = list(_product_matches(product_code=product_code, shortcode=shortcode, barcode=barcode))
+            products = list(
+                _product_matches(
+                    product_code=product_code, shortcode=shortcode, barcode=barcode, description=description
+                )
+            )
             for product in products:
                 linked_shortcode = _clean_shortcode(product.publisher_short_sku)
                 if linked_shortcode:
@@ -295,7 +321,9 @@ class Command(BaseCommand):
             identifier = _source_identifier(
                 tone_source, sku=sku, barcode=barcode, row_number=row_number + 2,
             )
-            products = list(_product_matches(product_code=sku, shortcode=shortcode, barcode=barcode))
+            products = list(
+                _product_matches(product_code=sku, shortcode=shortcode, barcode=barcode, description=description)
+            )
 
             if shortcode:
                 group = shortcode_groups[shortcode]
@@ -338,7 +366,9 @@ class Command(BaseCommand):
             linked_products = Product.objects.filter(
                 publisher__name__iexact="Games Workshop",
                 publisher_short_sku__iexact=shortcode,
-            ).values_list("id", flat=True)
+            )
+            linked_products = _filter_air_products(linked_products, group["descriptions"])
+            linked_products = linked_products.values_list("id", flat=True)
             group["product_ids"].update(linked_products)
 
         all_groups = list(shortcode_groups.items())

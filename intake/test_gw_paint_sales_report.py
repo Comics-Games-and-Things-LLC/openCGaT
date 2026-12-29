@@ -138,6 +138,93 @@ class GWPaintSalesReportTest(TestCase):
         )
         self.assertEqual(rows[0]["Exception_Flag"], "")
 
+    def test_matches_paint_names_from_trade_and_tone_pro_descriptions(self):
+        trade_product = self.create_product("Caliban Green", "CATALOG-TRADE", "NAME01", "100000000031")
+        tone_product = self.create_product("Mephiston Red", "CATALOG-TONE", "NAME01", "100000000032")
+        self.write_workbooks(
+            [
+                {
+                    "Product": "99189950031",
+                    "Short Code": None,
+                    "Description": "Citadel Colour: Caliban Green (12ml)",
+                    "Barcode": "900000000031",
+                }
+            ],
+            [
+                {
+                    "SSC": None,
+                    "Product Description": "Citadel Colour: MEPHISTON RED (12ml)",
+                    "SKU": "UNKNOWN-TONE",
+                    "Individual Barcode": "900000000032",
+                }
+            ],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Short_Code"], "NAME01")
+        self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertEqual(rows[0]["Product_Names"], f"{trade_product.name} | {tone_product.name}")
+        self.assertEqual(rows[0]["Sources"], "Tone Pro | Trade Range - Sept 2026 - Wk4")
+
+    def test_air_description_filters_identifier_matches_and_shortcode_expansion(self):
+        air_product = self.create_product("Air Paint", "AIR-SKU", "SHARED", "100000000041")
+        regular_product = self.create_product("Base Paint", "BASE-SKU", "SHARED", "100000000042")
+
+        self.write_workbooks(
+            [
+                {
+                    "Product": "99189950041",
+                    "Short Code": None,
+                    "Description": "Citadel Colour: aIr Paint (12ml)",
+                    "Barcode": regular_product.barcode,
+                }
+            ],
+            [],
+        )
+        air_rows = self.run_report()
+        self.assertEqual(len(air_rows), 1)
+        self.assertEqual(air_rows[0]["Product_Names"], air_product.name)
+
+        self.write_workbooks(
+            [
+                {
+                    "Product": "99189950042",
+                    "Short Code": None,
+                    "Description": "Citadel Colour: Base Paint (12ml)",
+                    "Barcode": air_product.barcode,
+                }
+            ],
+            [],
+        )
+        regular_rows = self.run_report()
+        self.assertEqual(len(regular_rows), 1)
+        self.assertEqual(regular_rows[0]["Product_Names"], regular_product.name)
+
+        self.write_workbooks(
+            [
+                {
+                    "Product": "99189950043",
+                    "Short Code": None,
+                    "Description": "Citadel Colour: Base Paint (12ml)",
+                    "Barcode": air_product.barcode,
+                }
+            ],
+            [
+                {
+                    "SSC": None,
+                    "Product Description": "Citadel Colour: Air Paint (12ml)",
+                    "SKU": "UNKNOWN-AIR",
+                    "Individual Barcode": regular_product.barcode,
+                }
+            ],
+        )
+        mixed_rows = self.run_report()
+        self.assertEqual(len(mixed_rows), 1)
+        self.assertEqual(mixed_rows[0]["Product_Count"], "2")
+        self.assertEqual(mixed_rows[0]["Product_Names"], "Air Paint | Base Paint")
+
     def test_flags_products_without_shortcodes_and_unmatched_trade_rows(self):
         missing_code_product = self.create_product("Unlinked GW Paint", "99189950009", None, "900000000009")
         inventory = self.create_inventory(missing_code_product, 3)
@@ -175,6 +262,7 @@ class GWPaintSalesReportTest(TestCase):
         self.assertTrue(all("shortcode=" not in row["Source_Identifiers"] for row in rows))
 
     def test_blank_descriptions_and_identifier_fallback_are_kept_separate(self):
+        product = self.create_product("Catalog paint without description", "99189950012", "BLANK12", "900000000012")
         self.write_workbooks(
             [{"Product": "99189950012", "Short Code": None, "Description": None, "Barcode": None}],
             [{"SSC": None, "Product Description": None, "SKU": None, "Individual Barcode": None, "Notes": "keep row"}],
@@ -189,6 +277,7 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(tone_row["Source_Identifiers"], "Tone Pro: row=2")
         self.assertEqual(tone_row["Source_Short_Codes"], "")
         self.assertEqual(trade_row["Source_Identifiers"], "Trade Range - Sept 2026 - Wk4: code=99189950012")
+        self.assertEqual(trade_row["Product_Names"], product.name)
 
     def test_conflicting_source_and_catalog_shortcodes_are_separate(self):
         product = self.create_product("Catalog paint", "99189950020", "CATALOG20", "900000000020")
