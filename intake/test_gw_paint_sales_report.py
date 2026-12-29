@@ -13,7 +13,7 @@ from django.utils import timezone
 from djmoney.money import Money
 
 from checkout.models import Cart, CheckoutLine
-from intake.management.commands.GWPaintSalesReport import Command, TRADE_WORKBOOK
+from intake.management.commands.GWPaintSalesReport import Command, TRADE_WORKBOOK, _is_air_name
 from partner.models import Partner
 from shop.models import InventoryItem, Product, Publisher
 
@@ -168,6 +168,47 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(rows[0]["Product_Names"], f"{trade_product.name} | {tone_product.name}")
         self.assertEqual(rows[0]["Sources"], "Tone Pro | Trade Range - Sept 2026 - Wk4")
 
+    def test_incidental_air_does_not_split_products_sharing_a_shortcode(self):
+        fair_product = self.create_product("Fair Paint", "FAIR-SKU", "FAIR01", "100000000043")
+        base_product = self.create_product("Base Paint", "BASE-SKU", "FAIR01", "100000000044")
+        fair_inventory = self.create_inventory(fair_product, 5)
+        base_inventory = self.create_inventory(base_product, 7)
+
+        now = timezone.now()
+        self.create_sale(fair_inventory, 2, now - datetime.timedelta(days=10))
+        self.create_sale(base_inventory, 3, now - datetime.timedelta(days=20))
+        self.write_workbooks(
+            [
+                {
+                    "Product": "99189950043",
+                    "Short Code": None,
+                    "Description": "Citadel Colour: Fair Paint (12ml)",
+                    "Barcode": fair_product.barcode,
+                }
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Short_Code"], "FAIR01")
+        self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertEqual(rows[0]["Product_Names"], "Base Paint | Fair Paint")
+        self.assertEqual(rows[0]["Sales_Last_12_Months"], "5")
+        self.assertEqual(rows[0]["Current_Inventory"], "12")
+        shop_link_fields = [field for field in rows[0] if field.startswith("Shop_Manage_Link_")]
+        self.assertEqual(shop_link_fields, ["Shop_Manage_Link_1", "Shop_Manage_Link_2"])
+        products_by_name = sorted([fair_product, base_product], key=lambda product: (product.name.lower(), product.id))
+        self.assertEqual(
+            [rows[0][field] for field in shop_link_fields],
+            [
+                f'=hyperlink("https://{self.site.domain}/manage/{self.partner.slug}/product/{product.slug}/",'
+                f'"{product.name}")'
+                for product in products_by_name
+            ],
+        )
+
     def test_air_description_filters_identifier_matches_and_shortcode_expansion(self):
         air_product = self.create_product("Air Paint", "AIR-SKU", "SHARED", "100000000041")
         regular_product = self.create_product("Base Paint", "BASE-SKU", "SHARED", "100000000042")
@@ -224,6 +265,15 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(len(mixed_rows), 1)
         self.assertEqual(mixed_rows[0]["Product_Count"], "2")
         self.assertEqual(mixed_rows[0]["Product_Names"], "Air Paint | Base Paint")
+
+    def test_air_name_classification_uses_word_boundaries(self):
+        for name in ("air", "Citadel Colour: aIr Paint", "Citadel-Air", "Airbrush", "Citadel/Airbrush Paint"):
+            with self.subTest(name=name):
+                self.assertTrue(_is_air_name(name))
+
+        for name in ("Fair Paint", "Hair Paint", "Chair Paint", "Airy Paint", "Airbrushes Paint"):
+            with self.subTest(name=name):
+                self.assertFalse(_is_air_name(name))
 
     def test_flags_products_without_shortcodes_and_unmatched_trade_rows(self):
         missing_code_product = self.create_product("Unlinked GW Paint", "99189950009", None, "900000000009")

@@ -1,5 +1,6 @@
 import csv
 import datetime
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,6 +20,7 @@ TRADE_WORKBOOK = Path("intake/inventories/Trade Range - Sept 2026 - Wk4.xlsx")
 TONE_PRO_WORKBOOK = Path("intake/inventories/Warhammer Tone Pro Codes and Barcodes (individual, JUS).xlsx")
 DEFAULT_OUTPUT = Path("reports/gw_paint_sales_report.csv")
 GW_PAINT_PRODUCT_CODE_PREFIX = "991899"
+AIR_NAME_PATTERN = r"(^|[^a-z0-9])air(brush)?($|[^a-z0-9])"
 
 FIELDNAMES = [
     "Short_Code",
@@ -103,15 +105,15 @@ def _is_trade_paint(product_code, description):
 
 
 def _is_air_name(name):
-    return "air" in (name or "").casefold()
+    return re.search(AIR_NAME_PATTERN, name or "", re.IGNORECASE | re.ASCII) is not None
 
 
 def _filter_air_products(products, descriptions):
     air_values = {_is_air_name(description) for description in descriptions if description}
     if len(air_values) == 1:
         if air_values.pop():
-            return products.filter(name__icontains="air")
-        return products.exclude(name__icontains="air")
+            return products.filter(name__iregex=AIR_NAME_PATTERN)
+        return products.exclude(name__iregex=AIR_NAME_PATTERN)
     return products
 
 
