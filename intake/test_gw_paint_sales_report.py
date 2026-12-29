@@ -1,0 +1,230 @@
+import csv
+import io
+import tempfile
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas
+from django.contrib.sites.models import Site
+from django.core.management.base import CommandError
+from django.test import TestCase
+from django.utils import timezone
+from djmoney.money import Money
+
+from checkout.models import Cart, CheckoutLine
+from intake.management.commands.GWPaintSalesReport import Command, TRADE_WORKBOOK
+from partner.models import Partner
+from shop.models import InventoryItem, Product, Publisher
+
+
+class GWPaintSalesReportTest(TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.directory = Path(self.temp_dir.name)
+        self.trade_path = self.directory / "trade.xlsx"
+        self.tone_path = self.directory / "tone.xlsx"
+        self.output_path = self.directory / "report.csv"
+
+        self.site = Site.objects.create(domain="paint-report.test", name="Paint report")
+        self.partner = Partner.objects.create(name="Paint report partner", slug="paint-report-partner")
+        self.publisher = Publisher.objects.create(name="Games Workshop")
+
+    def write_workbooks(self, trade_rows, tone_rows):
+        pandas.DataFrame(trade_rows, columns=["Product", "Short Code", "Barcode", "Description"]).to_excel(
+            self.trade_path, index=False, sheet_name="USA"
+        )
+        with pandas.ExcelWriter(self.tone_path) as writer:
+            pandas.DataFrame(tone_rows, columns=["SSC", "Product Description", "SKU", "Individual Barcode"]).to_excel(
+                writer, index=False, sheet_name="Paint"
+            )
+
+    def create_product(self, name, sku, shortcode, barcode):
+        product = Product.objects.create(
+            name=name,
+            publisher=self.publisher,
+            publisher_sku=sku,
+            publisher_short_sku=shortcode,
+            barcode=barcode,
+        )
+        return product
+
+    def create_inventory(self, product, quantity):
+        return InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(5, "USD"),
+            default_price=Money(5, "USD"),
+            current_inventory=quantity,
+        )
+
+    def create_sale(self, inventory_item, quantity, date_submitted, status=Cart.PAID, cancelled=False):
+        cart = Cart.objects.create(
+            site=self.site,
+            status=status,
+            date_submitted=date_submitted,
+        )
+        return CheckoutLine.objects.create(cart=cart, item=inventory_item, quantity=quantity, cancelled=cancelled)
+
+    def run_report(self):
+        command = Command()
+        command.stdout = io.StringIO()
+        with patch("intake.management.commands.GWPaintSalesReport.email_report") as email_report:
+            command.handle(
+                trade_workbook=str(self.trade_path),
+                tone_pro_workbook=str(self.tone_path),
+                output=str(self.output_path),
+            )
+        email_report.assert_called_once_with(
+            "GW paint sales and inventory by shortcode", [str(self.output_path)]
+        )
+        with self.output_path.open(newline="", encoding="utf-8") as report_file:
+            return list(csv.DictReader(report_file))
+
+    def test_merges_duplicate_shortcodes_and_aggregates_sales_and_inventory(self):
+        first = self.create_product("Citadel Base Paint", "99189950001", "AB12", "100000000001")
+        second = self.create_product("Tone Pro Paint", "TP-02", "AB12", "200000000002")
+        first_inventory = self.create_inventory(first, 5)
+        self.create_inventory(first, 7)
+        second_inventory = self.create_inventory(second, 10)
+
+        now = timezone.now()
+        self.create_sale(first_inventory, 2, now - timedelta(days=10))
+        self.create_sale(first_inventory, 3, now - timedelta(days=200), status=Cart.SUBMITTED)
+        self.create_sale(second_inventory, 4, now - timedelta(days=20))
+        self.create_sale(second_inventory, 50, now - timedelta(days=5), cancelled=True)
+        self.create_sale(second_inventory, 70, now - timedelta(days=5), status=Cart.CANCELLED)
+        self.create_sale(second_inventory, 90, now - timedelta(days=366))
+
+        self.write_workbooks(
+            [{"Product": "99189950001", "Short Code": "AB12", "Description": "Citadel Colour Base", "Barcode": "100000000001"}],
+            [{"SSC": "AB12", "Product Description": "Tone Pro Red", "SKU": "TP-02", "Individual Barcode": "200000000002"},
+             {"SSC": "AB12", "Product Description": "Tone Pro Red duplicate", "SKU": "TP-02", "Individual Barcode": "200000000002"}],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Short_Code"], "AB12")
+        self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertEqual(rows[0]["Sales_Last_12_Months"], "9")
+        self.assertEqual(rows[0]["Current_Inventory"], "22")
+        self.assertEqual(rows[0]["Sources"], "Tone Pro | Trade Range - Sept 2026 - Wk4")
+        self.assertEqual(rows[0]["Source_Short_Codes"], "AB12")
+        self.assertEqual(
+            rows[0]["Source_Identifiers"],
+            "Tone Pro: sku=TP-02, barcode=200000000002 | "
+            "Trade Range - Sept 2026 - Wk4: code=99189950001, barcode=100000000001",
+        )
+        self.assertEqual(
+            rows[0]["Source_Descriptions"],
+            "Citadel Colour Base | Tone Pro Red | Tone Pro Red duplicate",
+        )
+        self.assertEqual(rows[0]["Exception_Flag"], "")
+
+    def test_flags_products_without_shortcodes_and_unmatched_trade_rows(self):
+        missing_code_product = self.create_product("Unlinked GW Paint", "99189950009", None, "900000000009")
+        inventory = self.create_inventory(missing_code_product, 3)
+        self.create_sale(inventory, 2, timezone.now() - timedelta(days=1))
+
+        self.write_workbooks(
+            [
+                {"Product": "99189950009", "Short Code": "UNLINKED", "Description": "Citadel Paint", "Barcode": "900000000009"},
+                {"Product": "99189950010", "Short Code": None, "Description": "Citadel Paint", "Barcode": "900000000010"},
+                {"Product": "99129915011", "Short Code": None, "Description": "Citadel Paint Brush", "Barcode": "900000000011"},
+            ],
+            [{"SSC": None, "Product Description": "Tone Pro no code", "SKU": "UNKNOWN", "Individual Barcode": "800000000008"}],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 4)
+        missing_code_row = next(row for row in rows if "MISSING_SHORT_CODE" in row["Exception_Flag"])
+        unmatched_rows = [row for row in rows if "NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"]]
+        self.assertEqual(missing_code_row["Product_Names"], "Unlinked GW Paint")
+        self.assertEqual(missing_code_row["Sales_Last_12_Months"], "2")
+        self.assertEqual(missing_code_row["Current_Inventory"], "3")
+        self.assertEqual(missing_code_row["Source_Short_Codes"], "UNLINKED")
+        self.assertEqual(missing_code_row["Source_Descriptions"], "Citadel Paint")
+        self.assertIn("MISSING_SHORT_CODE", missing_code_row["Exception_Flag"])
+        unlinked_code_row = next(row for row in rows if row["Short_Code"] == "UNLINKED")
+        self.assertEqual(unlinked_code_row["Source_Short_Codes"], "UNLINKED")
+        self.assertEqual(unlinked_code_row["Product_Count"], "0")
+        self.assertEqual(len(unmatched_rows), 2)
+        self.assertTrue(all(row["Product_Count"] == "0" for row in unmatched_rows))
+        self.assertTrue(all("NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"] for row in unmatched_rows))
+        self.assertTrue(any("99189950010" in row["Source_Identifiers"] for row in unmatched_rows))
+        self.assertEqual({row["Source_Descriptions"] for row in unmatched_rows}, {"Citadel Paint", "Tone Pro no code"})
+        self.assertTrue(all("description=" not in row["Source_Identifiers"] for row in rows))
+        self.assertTrue(all("shortcode=" not in row["Source_Identifiers"] for row in rows))
+
+    def test_blank_descriptions_and_identifier_fallback_are_kept_separate(self):
+        self.write_workbooks(
+            [{"Product": "99189950012", "Short Code": None, "Description": None, "Barcode": None}],
+            [{"SSC": None, "Product Description": None, "SKU": None, "Individual Barcode": None}],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["Source_Descriptions"] == "" for row in rows))
+        tone_row = next(row for row in rows if row["Sources"] == "Tone Pro")
+        trade_row = next(row for row in rows if row["Sources"] == "Trade Range - Sept 2026 - Wk4")
+        self.assertEqual(tone_row["Source_Identifiers"], "Tone Pro: row=2")
+        self.assertEqual(tone_row["Source_Short_Codes"], "")
+        self.assertEqual(trade_row["Source_Identifiers"], "Trade Range - Sept 2026 - Wk4: code=99189950012")
+
+    def test_conflicting_source_and_catalog_shortcodes_are_separate(self):
+        product = self.create_product("Catalog paint", "99189950020", "CATALOG20", "900000000020")
+        self.write_workbooks(
+            [
+                {"Product": product.publisher_sku, "Short Code": "SOURCE20", "Description": "Citadel Paint", "Barcode": product.barcode},
+                {"Product": "99189950021", "Short Code": "MISSING21", "Description": "Citadel Paint", "Barcode": "900000000021"},
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        catalog_row = next(row for row in rows if row["Short_Code"] == "CATALOG20")
+        source_row = next(row for row in rows if row["Short_Code"] == "SOURCE20")
+        unmatched_row = next(row for row in rows if row["Short_Code"] == "MISSING21")
+        self.assertEqual(catalog_row["Source_Short_Codes"], "SOURCE20")
+        self.assertEqual(catalog_row["Product_Names"], "Catalog paint")
+        self.assertNotIn("shortcode=", catalog_row["Source_Identifiers"])
+        self.assertEqual(source_row["Source_Short_Codes"], "SOURCE20")
+        self.assertEqual(source_row["Product_Count"], "0")
+        self.assertEqual(unmatched_row["Source_Short_Codes"], "MISSING21")
+        self.assertIn("NO_CATALOG_PRODUCT_MATCH", unmatched_row["Exception_Flag"])
+        self.assertNotIn("shortcode=", unmatched_row["Source_Identifiers"])
+
+    def test_shortcode_only_source_is_reported_in_its_own_column(self):
+        self.write_workbooks(
+            [],
+            [{"SSC": "ONLY30", "Product Description": None, "SKU": None, "Individual Barcode": None}],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Source_Short_Codes"], "ONLY30")
+        self.assertEqual(rows[0]["Source_Identifiers"], "Tone Pro: row=2")
+        self.assertIn("NO_CATALOG_PRODUCT_MATCH", rows[0]["Exception_Flag"])
+
+    def test_rejects_workbooks_with_missing_required_columns(self):
+        pandas.DataFrame([{"Code": "1"}]).to_excel(self.trade_path, index=False, sheet_name="USA")
+        with pandas.ExcelWriter(self.tone_path) as writer:
+            pandas.DataFrame(
+                [{"SSC": "AB12", "Product Description": "Tone Pro Red", "SKU": "TP-02", "Individual Barcode": "200"}]
+            ).to_excel(writer, index=False, sheet_name="Paint")
+
+        with self.assertRaisesMessage(CommandError, "Trade Range - Sept 2026 - Wk4 workbook is missing the required column"):
+            Command().handle(
+                trade_workbook=str(self.trade_path),
+                tone_pro_workbook=str(self.tone_path),
+                output=str(self.output_path),
+            )
+
+    def test_default_trade_workbook_is_week_four_range(self):
+        self.assertEqual(TRADE_WORKBOOK, Path("intake/inventories/Trade Range - Sept 2026 - Wk4.xlsx"))
