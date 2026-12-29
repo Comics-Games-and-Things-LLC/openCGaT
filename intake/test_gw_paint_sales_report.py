@@ -15,7 +15,7 @@ from djmoney.money import Money
 from checkout.models import Cart, CheckoutLine
 from intake.management.commands.GWPaintSalesReport import Command, TRADE_WORKBOOK, _is_air_name
 from partner.models import Partner
-from shop.models import InventoryItem, Product, Publisher
+from shop.models import Category, InventoryItem, Product, Publisher
 
 
 class GWPaintSalesReportTest(TestCase):
@@ -30,6 +30,8 @@ class GWPaintSalesReportTest(TestCase):
         self.site = Site.objects.create(domain="paint-report.test", name="Paint report")
         self.partner = Partner.objects.create(name="Paint report partner", slug="paint-report-partner", site=self.site)
         self.publisher = Publisher.objects.create(name="Games Workshop")
+        self.hobby_category = Category.objects.create(name="Hobby Products")
+        self.other_category = Category.objects.create(name="Other Products")
 
     def write_workbooks(self, trade_rows, tone_rows):
         pandas.DataFrame(trade_rows, columns=["Product", "Short Code", "Barcode", "Description"]).to_excel(
@@ -42,7 +44,7 @@ class GWPaintSalesReportTest(TestCase):
                 writer, index=False, sheet_name="Paint"
             )
 
-    def create_product(self, name, sku, shortcode, barcode):
+    def create_product(self, name, sku, shortcode, barcode, is_hobby=True):
         product = Product.objects.create(
             name=name,
             publisher=self.publisher,
@@ -50,6 +52,7 @@ class GWPaintSalesReportTest(TestCase):
             publisher_short_sku=shortcode,
             barcode=barcode,
         )
+        product.categories.add(self.hobby_category if is_hobby else self.other_category)
         return product
 
     def create_inventory(self, product, quantity):
@@ -442,6 +445,100 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(rows[0]["Source_Short_Codes"], "ONLY30")
         self.assertEqual(rows[0]["Source_Identifiers"], "Tone Pro: row=2")
         self.assertIn("NO_CATALOG_PRODUCT_MATCH", rows[0]["Exception_Flag"])
+
+    def test_non_hobby_products_do_not_match_by_sku_or_name(self):
+        self.create_product("Other SKU Paint", "OTHER-SKU", "OUTSKU", "900000000051", is_hobby=False)
+        self.create_product("Other Name Paint", "OTHER-NAME", "OUTNAME", "900000000052", is_hobby=False)
+        other_publisher = Publisher.objects.create(name="Other Paint Publisher")
+        other_barcode_product = Product.objects.create(
+            name="Other Barcode Paint",
+            publisher=other_publisher,
+            publisher_sku="OTHER-BARCODE-SKU",
+            publisher_short_sku="OUTBAR",
+            barcode="900000000053",
+        )
+        other_barcode_product.categories.add(self.other_category)
+        self.write_workbooks(
+            [
+                {
+                    "Product": "OTHER-SKU",
+                    "Short Code": "OUTSKU",
+                    "Description": "Citadel Paint",
+                    "Barcode": "800000000051",
+                },
+                {
+                    "Product": "99189950052",
+                    "Short Code": "OUTNAME",
+                    "Description": "Citadel Colour: Other Name Paint (12ml)",
+                    "Barcode": "800000000052",
+                },
+            ],
+            [
+                {
+                    "SSC": "OUTBAR",
+                    "Product Description": "Other Publisher Paint",
+                    "SKU": "OTHER-BARCODE-SKU",
+                    "Individual Barcode": other_barcode_product.barcode,
+                }
+            ],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(row["Product_Count"] == "0" for row in rows))
+        self.assertTrue(all(row["Product_Names"] == "" for row in rows))
+        self.assertTrue(all("NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"] for row in rows))
+
+    def test_shortcode_expansion_excludes_non_hobby_products_from_metrics(self):
+        hobby_product = self.create_product("Hobby Paint", "99189950061", "MIXED61", "900000000061")
+        other_product = self.create_product("Other Paint", "OTHER-61", "MIXED61", "900000000062", is_hobby=False)
+        hobby_inventory = self.create_inventory(hobby_product, 5)
+        other_inventory = self.create_inventory(other_product, 11)
+        now = timezone.now()
+        self.create_sale(hobby_inventory, 2, now - datetime.timedelta(days=1))
+        self.create_sale(other_inventory, 7, now - datetime.timedelta(days=1))
+        self.write_workbooks(
+            [
+                {
+                    "Product": hobby_product.publisher_sku,
+                    "Short Code": "MIXED61",
+                    "Description": "Citadel Paint",
+                    "Barcode": hobby_product.barcode,
+                }
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Product_Count"], "1")
+        self.assertEqual(rows[0]["Product_Names"], hobby_product.name)
+        self.assertEqual(rows[0]["Sales_Last_12_Months"], "2")
+        self.assertEqual(rows[0]["Current_Inventory"], "5")
+
+    def test_missing_hobby_category_keeps_source_unmatched(self):
+        product = self.create_product("Paint Without Category", "99189950071", "NOHOBBY", "900000000071")
+        self.hobby_category.delete()
+        self.write_workbooks(
+            [
+                {
+                    "Product": product.publisher_sku,
+                    "Short Code": "NOHOBBY",
+                    "Description": "Citadel Paint",
+                    "Barcode": product.barcode,
+                }
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Product_Count"], "0")
+        self.assertIn("NO_CATALOG_PRODUCT_MATCH", rows[0]["Exception_Flag"])
+        self.assertFalse(Category.objects.filter(name="Hobby Products").exists())
 
     def test_rejects_workbooks_with_missing_required_columns(self):
         pandas.DataFrame([{"Code": "1"}]).to_excel(self.trade_path, index=False, sheet_name="USA")

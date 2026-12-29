@@ -140,7 +140,7 @@ def _product_matches(product_code=None, shortcode=None, barcode=None, descriptio
                 name__icontains=paint_name,
             )
         matches = _filter_air_products(matches, [description])
-    return matches.distinct()
+    return matches.filter(categories__name="Hobby Products").distinct()
 
 
 def _empty_group():
@@ -382,6 +382,7 @@ class Command(BaseCommand):
             linked_products = Product.objects.filter(
                 publisher__name__iexact="Games Workshop",
                 publisher_short_sku__iexact=shortcode,
+                categories__name="Hobby Products",
             )
             linked_products = linked_products.values_list("id", flat=True)
             group["product_ids"].update(linked_products)
