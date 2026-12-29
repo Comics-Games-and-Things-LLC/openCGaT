@@ -1,11 +1,13 @@
 import csv
+import datetime
 from collections import defaultdict
-from datetime import timedelta
 from pathlib import Path
 
 import pandas
+from django.contrib.sites.models import Site
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Sum
+from django.urls import reverse
 from django.utils import timezone
 
 from checkout.models import Cart, CheckoutLine
@@ -25,7 +27,6 @@ FIELDNAMES = [
     "Source_Identifiers",
     "Source_Descriptions",
     "Product_Count",
-    "Product_IDs",
     "Product_Names",
     "Publisher_SKUs",
     "Barcodes",
@@ -156,6 +157,14 @@ def _aggregate_metrics(product_ids, start_time, end_time):
     )
     inventory_by_product = {row["product_id"]: row["total"] or 0 for row in inventory}
     return sales_by_product, inventory_by_product
+
+
+def _shop_manage_link(product, partner, default_domain):
+    domain = partner.site.domain if partner.site_id else default_domain
+    url = f"https://{domain}{reverse('manage_product', kwargs={'partner_slug': partner.slug, 'product_slug': product.slug})}"
+    escaped_url = url.replace('"', '""')
+    escaped_name = product.name.replace('"', '""')
+    return f'=hyperlink("{escaped_url}","{escaped_name}")'
 
 
 class Command(BaseCommand):
@@ -341,34 +350,61 @@ class Command(BaseCommand):
         all_product_ids = set().union(*(group["product_ids"] for _, group in report_groups)) if report_groups else set()
 
         end_time = timezone.now()
-        start_time = end_time - timedelta(days=365)
+        start_time = end_time - datetime.timedelta(days=365)
         sales_by_product, inventory_by_product = _aggregate_metrics(all_product_ids, start_time, end_time)
         products_by_id = {product.id: product for product in Product.objects.filter(id__in=all_product_ids)}
+        inventory_items = InventoryItem.objects.filter(product_id__in=all_product_ids).select_related(
+            "partner__site", "product"
+        ).order_by("product__name", "partner__name", "partner__slug")
+        default_domain = Site.objects.get_current().domain
+        shop_links_by_product = defaultdict(list)
+        linked_product_partners = set()
+        for inventory_item in inventory_items:
+            product_partner = (inventory_item.product_id, inventory_item.partner_id)
+            if product_partner in linked_product_partners:
+                continue
+            linked_product_partners.add(product_partner)
+            shop_links_by_product[inventory_item.product_id].append(
+                _shop_manage_link(inventory_item.product, inventory_item.partner, default_domain)
+            )
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for shortcode, group in sorted(report_groups, key=lambda entry: (entry[0], sorted(entry[1]["identifiers"]))):
+            products = sorted(
+                (products_by_id[product_id] for product_id in group["product_ids"] if product_id in products_by_id),
+                key=lambda catalog_product: (catalog_product.name.lower(), catalog_product.id),
+            )
+            shop_links = [
+                link
+                for product in products
+                for link in shop_links_by_product[product.id]
+            ]
+            rows.append(({
+                "Short_Code": shortcode,
+                "Source_Short_Codes": " | ".join(sorted(group["source_short_codes"])),
+                "Sources": " | ".join(sorted(group["sources"])),
+                "Source_Identifiers": " | ".join(sorted(group["identifiers"])),
+                "Source_Descriptions": " | ".join(sorted(group["descriptions"])),
+                "Product_Count": len(products),
+                "Product_Names": " | ".join(product.name for product in products),
+                "Publisher_SKUs": " | ".join(sorted({product.publisher_sku for product in products if product.publisher_sku})),
+                "Barcodes": " | ".join(sorted({product.barcode for product in products if product.barcode})),
+                "Sales_Last_12_Months": sum(sales_by_product.get(product.id, 0) for product in products),
+                "Current_Inventory": sum(inventory_by_product.get(product.id, 0) for product in products),
+                "Exception_Flag": " | ".join(sorted(group["flags"])),
+            }, shop_links))
+
+        shop_link_fields = [
+            f"Shop_Manage_Link_{index}"
+            for index in range(1, max((len(links) for _, links in rows), default=0) + 1)
+        ]
         with output_path.open("w", newline="", encoding="utf-8") as output_file:
-            writer = csv.DictWriter(output_file, fieldnames=FIELDNAMES)
+            writer = csv.DictWriter(output_file, fieldnames=FIELDNAMES + shop_link_fields)
             writer.writeheader()
-            for shortcode, group in sorted(report_groups, key=lambda entry: (entry[0], sorted(entry[1]["identifiers"]))):
-                products = sorted(
-                    (products_by_id[product_id] for product_id in group["product_ids"] if product_id in products_by_id),
-                    key=lambda product: (product.name.lower(), product.id),
-                )
-                writer.writerow({
-                    "Short_Code": shortcode,
-                    "Source_Short_Codes": " | ".join(sorted(group["source_short_codes"])),
-                    "Sources": " | ".join(sorted(group["sources"])),
-                    "Source_Identifiers": " | ".join(sorted(group["identifiers"])),
-                    "Source_Descriptions": " | ".join(sorted(group["descriptions"])),
-                    "Product_Count": len(products),
-                    "Product_IDs": " | ".join(str(product.id) for product in products),
-                    "Product_Names": " | ".join(product.name for product in products),
-                    "Publisher_SKUs": " | ".join(sorted({product.publisher_sku for product in products if product.publisher_sku})),
-                    "Barcodes": " | ".join(sorted({product.barcode for product in products if product.barcode})),
-                    "Sales_Last_12_Months": sum(sales_by_product.get(product.id, 0) for product in products),
-                    "Current_Inventory": sum(inventory_by_product.get(product.id, 0) for product in products),
-                    "Exception_Flag": " | ".join(sorted(group["flags"])),
-                })
+            for row, links in rows:
+                row.update(dict(zip(shop_link_fields, links)))
+                writer.writerow(row)
 
         email_report("GW paint sales and inventory by shortcode", [str(output_path)])
         self.stdout.write(self.style.SUCCESS(f"Report saved and emailed: {output_path}"))

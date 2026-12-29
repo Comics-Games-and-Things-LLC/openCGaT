@@ -1,7 +1,7 @@
 import csv
+import datetime
 import io
 import tempfile
-from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,7 +28,7 @@ class GWPaintSalesReportTest(TestCase):
         self.output_path = self.directory / "report.csv"
 
         self.site = Site.objects.create(domain="paint-report.test", name="Paint report")
-        self.partner = Partner.objects.create(name="Paint report partner", slug="paint-report-partner")
+        self.partner = Partner.objects.create(name="Paint report partner", slug="paint-report-partner", site=self.site)
         self.publisher = Publisher.objects.create(name="Games Workshop")
 
     def write_workbooks(self, trade_rows, tone_rows):
@@ -92,12 +92,12 @@ class GWPaintSalesReportTest(TestCase):
         second_inventory = self.create_inventory(second, 10)
 
         now = timezone.now()
-        self.create_sale(first_inventory, 2, now - timedelta(days=10))
-        self.create_sale(first_inventory, 3, now - timedelta(days=200), status=Cart.SUBMITTED)
-        self.create_sale(second_inventory, 4, now - timedelta(days=20))
-        self.create_sale(second_inventory, 50, now - timedelta(days=5), cancelled=True)
-        self.create_sale(second_inventory, 70, now - timedelta(days=5), status=Cart.CANCELLED)
-        self.create_sale(second_inventory, 90, now - timedelta(days=366))
+        self.create_sale(first_inventory, 2, now - datetime.timedelta(days=10))
+        self.create_sale(first_inventory, 3, now - datetime.timedelta(days=200), status=Cart.SUBMITTED)
+        self.create_sale(second_inventory, 4, now - datetime.timedelta(days=20))
+        self.create_sale(second_inventory, 50, now - datetime.timedelta(days=5), cancelled=True)
+        self.create_sale(second_inventory, 70, now - datetime.timedelta(days=5), status=Cart.CANCELLED)
+        self.create_sale(second_inventory, 90, now - datetime.timedelta(days=366))
 
         self.write_workbooks(
             [{"Product": "99189950001", "Short Code": "AB12", "Description": "Citadel Colour Base", "Barcode": "100000000001"}],
@@ -110,6 +110,19 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["Short_Code"], "AB12")
         self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertNotIn("Product_IDs", rows[0])
+        shop_link_fields = [field for field in rows[0] if field.startswith("Shop_Manage_Link_")]
+        self.assertEqual(shop_link_fields, ["Shop_Manage_Link_1", "Shop_Manage_Link_2"])
+        products_by_name = sorted([first, second], key=lambda product: (product.name.lower(), product.id))
+        self.assertEqual(
+            [rows[0][field] for field in shop_link_fields],
+            [
+                f'=hyperlink("https://{self.site.domain}/manage/{self.partner.slug}/product/{product.slug}/",'
+                f'"{product.name}")'
+                for product in products_by_name
+            ],
+        )
+        self.assertEqual(list(rows[0])[-2:], shop_link_fields)
         self.assertEqual(rows[0]["Sales_Last_12_Months"], "9")
         self.assertEqual(rows[0]["Current_Inventory"], "22")
         self.assertEqual(rows[0]["Sources"], "Tone Pro | Trade Range - Sept 2026 - Wk4")
@@ -128,7 +141,7 @@ class GWPaintSalesReportTest(TestCase):
     def test_flags_products_without_shortcodes_and_unmatched_trade_rows(self):
         missing_code_product = self.create_product("Unlinked GW Paint", "99189950009", None, "900000000009")
         inventory = self.create_inventory(missing_code_product, 3)
-        self.create_sale(inventory, 2, timezone.now() - timedelta(days=1))
+        self.create_sale(inventory, 2, timezone.now() - datetime.timedelta(days=1))
 
         self.write_workbooks(
             [
