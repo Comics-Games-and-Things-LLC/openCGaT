@@ -36,7 +36,9 @@ class GWPaintSalesReportTest(TestCase):
             self.trade_path, index=False, sheet_name="USA"
         )
         with pandas.ExcelWriter(self.tone_path) as writer:
-            pandas.DataFrame(tone_rows, columns=["SSC", "Product Description", "SKU", "Individual Barcode"]).to_excel(
+            pandas.DataFrame(
+                tone_rows, columns=["SSC", "Product Description", "SKU", "Individual Barcode", "Notes"]
+            ).to_excel(
                 writer, index=False, sheet_name="Paint"
             )
 
@@ -162,7 +164,7 @@ class GWPaintSalesReportTest(TestCase):
     def test_blank_descriptions_and_identifier_fallback_are_kept_separate(self):
         self.write_workbooks(
             [{"Product": "99189950012", "Short Code": None, "Description": None, "Barcode": None}],
-            [{"SSC": None, "Product Description": None, "SKU": None, "Individual Barcode": None}],
+            [{"SSC": None, "Product Description": None, "SKU": None, "Individual Barcode": None, "Notes": "keep row"}],
         )
 
         rows = self.run_report()
