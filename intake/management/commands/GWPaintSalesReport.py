@@ -244,14 +244,18 @@ class Command(BaseCommand):
         unmatched_sources = {}
 
         def add_unlinked_product(product, source, identifier, description, source_shortcode=None):
-            entry = missing_shortcode_products.setdefault(product.id, {
-                "product_ids": {product.id}, "sources": set(), "identifiers": set(),
-                "source_short_codes": set(), "descriptions": set(), "flags": {"MISSING_SHORT_CODE"}
-            })
+            if source_shortcode:
+                entry = shortcode_groups[source_shortcode]
+                entry["product_ids"].add(product.id)
+                entry["source_short_codes"].add(source_shortcode)
+                entry["flags"].add("MISSING_SHORT_CODE")
+            else:
+                entry = missing_shortcode_products.setdefault(product.id, {
+                    "product_ids": {product.id}, "sources": set(), "identifiers": set(),
+                    "source_short_codes": set(), "descriptions": set(), "flags": {"MISSING_SHORT_CODE"}
+                })
             entry["sources"].add(source)
             entry["identifiers"].add(identifier)
-            if source_shortcode:
-                entry["source_short_codes"].add(source_shortcode)
             if description:
                 entry["descriptions"].add(description)
 
@@ -364,12 +368,21 @@ class Command(BaseCommand):
 
         # A shortcode identifies every catalog product linked to it, not only those
         # found through a single workbook's barcode or SKU.
+        for product_id, missing_group in list(missing_shortcode_products.items()):
+            matching_groups = [
+                group for group in shortcode_groups.values() if product_id in group["product_ids"]
+            ]
+            if len(matching_groups) == 1:
+                group = matching_groups[0]
+                for key in ("sources", "identifiers", "source_short_codes", "descriptions", "flags"):
+                    group[key].update(missing_group[key])
+                del missing_shortcode_products[product_id]
+
         for shortcode, group in shortcode_groups.items():
             linked_products = Product.objects.filter(
                 publisher__name__iexact="Games Workshop",
                 publisher_short_sku__iexact=shortcode,
             )
-            linked_products = _filter_air_products(linked_products, group["descriptions"])
             linked_products = linked_products.values_list("id", flat=True)
             group["product_ids"].update(linked_products)
 

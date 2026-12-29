@@ -138,6 +138,81 @@ class GWPaintSalesReportTest(TestCase):
         )
         self.assertEqual(rows[0]["Exception_Flag"], "")
 
+    def test_groups_shortcode_less_products_under_their_shared_source_shortcode(self):
+        first = self.create_product("Paint Alpha", "99189950045", None, "100000000045")
+        second = self.create_product("Paint Beta", "99189950046", None, "100000000046")
+        first_inventory = self.create_inventory(first, 5)
+        second_inventory = self.create_inventory(second, 7)
+        now = timezone.now()
+        self.create_sale(first_inventory, 2, now - datetime.timedelta(days=10))
+        self.create_sale(second_inventory, 3, now - datetime.timedelta(days=20))
+
+        self.write_workbooks(
+            [
+                {
+                    "Product": first.publisher_sku,
+                    "Short Code": "21-45",
+                    "Description": "Citadel Colour: Paint Alpha (12ml)",
+                    "Barcode": first.barcode,
+                },
+                {
+                    "Product": second.publisher_sku,
+                    "Short Code": "21-45",
+                    "Description": "Citadel Colour: Paint Beta (12ml)",
+                    "Barcode": second.barcode,
+                },
+                {
+                    "Product": first.publisher_sku,
+                    "Short Code": "21-45",
+                    "Description": "Citadel Colour: Paint Alpha (12ml)",
+                    "Barcode": first.barcode,
+                },
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Short_Code"], "21-45")
+        self.assertEqual(rows[0]["Source_Short_Codes"], "21-45")
+        self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertEqual(rows[0]["Product_Names"], "Paint Alpha | Paint Beta")
+        self.assertEqual(rows[0]["Sales_Last_12_Months"], "5")
+        self.assertEqual(rows[0]["Current_Inventory"], "12")
+        self.assertIn("MISSING_SHORT_CODE", rows[0]["Exception_Flag"])
+
+    def test_shortcode_less_source_metadata_joins_a_known_code_group(self):
+        product = self.create_product("Paint Gamma", "99189950047", None, "100000000047")
+        self.write_workbooks(
+            [
+                {
+                    "Product": product.publisher_sku,
+                    "Short Code": None,
+                    "Description": "Trade description",
+                    "Barcode": product.barcode,
+                }
+            ],
+            [
+                {
+                    "SSC": "21-45",
+                    "Product Description": "Tone Pro description",
+                    "SKU": product.publisher_sku,
+                    "Individual Barcode": product.barcode,
+                }
+            ],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Short_Code"], "21-45")
+        self.assertEqual(rows[0]["Product_Count"], "1")
+        self.assertEqual(rows[0]["Product_Names"], product.name)
+        self.assertEqual(rows[0]["Sources"], "Tone Pro | Trade Range - Sept 2026 - Wk4")
+        self.assertEqual(rows[0]["Source_Descriptions"], "Tone Pro description | Trade description")
+        self.assertIn("MISSING_SHORT_CODE", rows[0]["Exception_Flag"])
+
     def test_matches_paint_names_from_trade_and_tone_pro_descriptions(self):
         trade_product = self.create_product("Caliban Green", "CATALOG-TRADE", "NAME01", "100000000031")
         tone_product = self.create_product("Mephiston Red", "CATALOG-TONE", "NAME01", "100000000032")
@@ -226,7 +301,8 @@ class GWPaintSalesReportTest(TestCase):
         )
         air_rows = self.run_report()
         self.assertEqual(len(air_rows), 1)
-        self.assertEqual(air_rows[0]["Product_Names"], air_product.name)
+        self.assertEqual(air_rows[0]["Product_Count"], "2")
+        self.assertEqual(air_rows[0]["Product_Names"], "Air Paint | Base Paint")
 
         self.write_workbooks(
             [
@@ -241,7 +317,8 @@ class GWPaintSalesReportTest(TestCase):
         )
         regular_rows = self.run_report()
         self.assertEqual(len(regular_rows), 1)
-        self.assertEqual(regular_rows[0]["Product_Names"], regular_product.name)
+        self.assertEqual(regular_rows[0]["Product_Count"], "2")
+        self.assertEqual(regular_rows[0]["Product_Names"], "Air Paint | Base Paint")
 
         self.write_workbooks(
             [
@@ -291,8 +368,8 @@ class GWPaintSalesReportTest(TestCase):
 
         rows = self.run_report()
 
-        self.assertEqual(len(rows), 4)
-        missing_code_row = next(row for row in rows if "MISSING_SHORT_CODE" in row["Exception_Flag"])
+        self.assertEqual(len(rows), 3)
+        missing_code_row = next(row for row in rows if row["Short_Code"] == "UNLINKED")
         unmatched_rows = [row for row in rows if "NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"]]
         self.assertEqual(missing_code_row["Product_Names"], "Unlinked GW Paint")
         self.assertEqual(missing_code_row["Sales_Last_12_Months"], "2")
@@ -302,7 +379,7 @@ class GWPaintSalesReportTest(TestCase):
         self.assertIn("MISSING_SHORT_CODE", missing_code_row["Exception_Flag"])
         unlinked_code_row = next(row for row in rows if row["Short_Code"] == "UNLINKED")
         self.assertEqual(unlinked_code_row["Source_Short_Codes"], "UNLINKED")
-        self.assertEqual(unlinked_code_row["Product_Count"], "0")
+        self.assertEqual(unlinked_code_row["Product_Count"], "1")
         self.assertEqual(len(unmatched_rows), 2)
         self.assertTrue(all(row["Product_Count"] == "0" for row in unmatched_rows))
         self.assertTrue(all("NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"] for row in unmatched_rows))
