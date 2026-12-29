@@ -30,3 +30,4 @@ node_modules/
 m1_mac_env_setup.sh
 
 /jenkins.env
+/agents.local.md
