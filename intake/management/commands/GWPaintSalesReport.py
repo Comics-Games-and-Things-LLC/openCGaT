@@ -122,7 +122,7 @@ def _hobby_category_ids():
     return {
         category.id
         for hobby_category in hobby_categories
-        for category in hobby_category.get_ancestors(include_self=True)
+        for category in hobby_category.get_descendants(include_self=True)
     }
 
 
