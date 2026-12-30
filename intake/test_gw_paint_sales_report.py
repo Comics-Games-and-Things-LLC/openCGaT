@@ -55,6 +55,11 @@ class GWPaintSalesReportTest(TestCase):
         product.categories.add(self.hobby_category if is_hobby else self.other_category)
         return product
 
+    def create_product_in_category(self, name, sku, shortcode, barcode, category):
+        product = self.create_product(name, sku, shortcode, barcode, is_hobby=False)
+        product.categories.set([category])
+        return product
+
     def create_inventory(self, product, quantity):
         return InventoryItem.objects.create(
             product=product,
@@ -517,6 +522,103 @@ class GWPaintSalesReportTest(TestCase):
         self.assertEqual(rows[0]["Product_Names"], hobby_product.name)
         self.assertEqual(rows[0]["Sales_Last_12_Months"], "2")
         self.assertEqual(rows[0]["Current_Inventory"], "5")
+
+    def test_ancestor_categories_match_but_descendants_siblings_and_other_trees_do_not(self):
+        grandparent = Category.objects.create(name="Paint Catalog")
+        parent = Category.objects.create(name="Paints", parent=grandparent)
+        self.hobby_category.parent = parent
+        self.hobby_category.save()
+        child = Category.objects.create(name="Hobby Paint Child", parent=self.hobby_category)
+        sibling = Category.objects.create(name="Paint Sibling", parent=parent)
+
+        parent_product = self.create_product_in_category(
+            "Parent Paint", "PARENT-81", "PARENT81", "900000000081", parent
+        )
+        grandparent_product = self.create_product_in_category(
+            "Grandparent Paint", "GRAND-82", "GRAND82", "900000000082", grandparent
+        )
+        child_product = self.create_product_in_category(
+            "Child Paint", "CHILD-83", "CHILD83", "900000000083", child
+        )
+        sibling_product = self.create_product_in_category(
+            "Sibling Paint", "SIBLING-84", "SIBLING84", "900000000084", sibling
+        )
+        unrelated_product = self.create_product_in_category(
+            "Unrelated Paint", "UNRELATED-85", "UNRELATED85", "900000000085", self.other_category
+        )
+        products = [parent_product, grandparent_product, child_product, sibling_product, unrelated_product]
+        self.write_workbooks(
+            [
+                {
+                    "Product": product.publisher_sku,
+                    "Short Code": product.publisher_short_sku,
+                    "Description": "Citadel Paint",
+                    "Barcode": f"8000000000{index:02d}",
+                }
+                for index, product in enumerate(products, start=81)
+            ],
+            [],
+        )
+
+        rows = {row["Short_Code"]: row for row in self.run_report()}
+
+        for shortcode, product in (("PARENT81", parent_product), ("GRAND82", grandparent_product)):
+            self.assertEqual(rows[shortcode]["Product_Count"], "1")
+            self.assertEqual(rows[shortcode]["Product_Names"], product.name)
+        for shortcode in ("CHILD83", "SIBLING84", "UNRELATED85"):
+            self.assertEqual(rows[shortcode]["Product_Count"], "0")
+            self.assertIn("NO_CATALOG_PRODUCT_MATCH", rows[shortcode]["Exception_Flag"])
+
+    def test_multiple_hobby_trees_expand_ancestor_products_once_and_aggregate_metrics(self):
+        first_parent = Category.objects.create(name="First Paints")
+        self.hobby_category.parent = first_parent
+        self.hobby_category.save()
+
+        second_grandparent = Category.objects.create(name="Second Catalog")
+        second_parent = Category.objects.create(name="Second Paints", parent=second_grandparent)
+        second_hobby_category = Category.objects.create(name="Hobby Products", parent=second_parent)
+        second_child = Category.objects.create(name="Second Hobby Child", parent=second_hobby_category)
+
+        direct_product = self.create_product("Direct Paint", "DIRECT-86", "MIXED86", "900000000086")
+        direct_product.categories.add(first_parent)
+        ancestor_product = self.create_product_in_category(
+            "Ancestor Paint", "ANCESTOR-87", "MIXED86", "900000000087", second_parent
+        )
+        child_product = self.create_product_in_category(
+            "Child Paint", "CHILD-88", "MIXED86", "900000000088", second_child
+        )
+        unrelated_product = self.create_product_in_category(
+            "Unrelated Paint", "UNRELATED-89", "MIXED86", "900000000089", self.other_category
+        )
+
+        direct_inventory = self.create_inventory(direct_product, 5)
+        ancestor_inventory = self.create_inventory(ancestor_product, 7)
+        child_inventory = self.create_inventory(child_product, 11)
+        unrelated_inventory = self.create_inventory(unrelated_product, 13)
+        now = timezone.now()
+        self.create_sale(direct_inventory, 2, now - datetime.timedelta(days=1))
+        self.create_sale(ancestor_inventory, 3, now - datetime.timedelta(days=1))
+        self.create_sale(child_inventory, 17, now - datetime.timedelta(days=1))
+        self.create_sale(unrelated_inventory, 19, now - datetime.timedelta(days=1))
+        self.write_workbooks(
+            [
+                {
+                    "Product": direct_product.publisher_sku,
+                    "Short Code": "MIXED86",
+                    "Description": "Citadel Paint",
+                    "Barcode": direct_product.barcode,
+                }
+            ],
+            [],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Product_Count"], "2")
+        self.assertEqual(rows[0]["Product_Names"], "Ancestor Paint | Direct Paint")
+        self.assertEqual(rows[0]["Sales_Last_12_Months"], "5")
+        self.assertEqual(rows[0]["Current_Inventory"], "12")
 
     def test_missing_hobby_category_keeps_source_unmatched(self):
         product = self.create_product("Paint Without Category", "99189950071", "NOHOBBY", "900000000071")

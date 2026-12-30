@@ -13,7 +13,7 @@ from django.utils import timezone
 
 from checkout.models import Cart, CheckoutLine
 from openCGaT.management_util import email_report
-from shop.models import InventoryItem, Product
+from shop.models import Category, InventoryItem, Product
 
 
 TRADE_WORKBOOK = Path("intake/inventories/Trade Range - Sept 2026 - Wk4.xlsx")
@@ -117,7 +117,16 @@ def _filter_air_products(products, descriptions):
     return products
 
 
-def _product_matches(product_code=None, shortcode=None, barcode=None, description=None):
+def _hobby_category_ids():
+    hobby_categories = Category.objects.filter(name="Hobby Products")
+    return {
+        category.id
+        for hobby_category in hobby_categories
+        for category in hobby_category.get_ancestors(include_self=True)
+    }
+
+
+def _product_matches(product_code=None, shortcode=None, barcode=None, description=None, category_ids=None):
     matches = Product.objects.none()
     if barcode:
         matches = matches | Product.objects.filter(barcode__iexact=barcode)
@@ -140,7 +149,7 @@ def _product_matches(product_code=None, shortcode=None, barcode=None, descriptio
                 name__icontains=paint_name,
             )
         matches = _filter_air_products(matches, [description])
-    return matches.filter(categories__name="Hobby Products").distinct()
+    return matches.filter(categories__id__in=category_ids or []).distinct()
 
 
 def _empty_group():
@@ -242,6 +251,7 @@ class Command(BaseCommand):
         shortcode_groups = defaultdict(_empty_group)
         missing_shortcode_products = {}
         unmatched_sources = {}
+        category_ids = _hobby_category_ids()
 
         def add_unlinked_product(product, source, identifier, description, source_shortcode=None):
             if source_shortcode:
@@ -294,7 +304,8 @@ class Command(BaseCommand):
                     shortcode_groups[shortcode]["descriptions"].add(description)
             products = list(
                 _product_matches(
-                    product_code=product_code, shortcode=shortcode, barcode=barcode, description=description
+                    product_code=product_code, shortcode=shortcode, barcode=barcode, description=description,
+                    category_ids=category_ids,
                 )
             )
             for product in products:
@@ -382,7 +393,7 @@ class Command(BaseCommand):
             linked_products = Product.objects.filter(
                 publisher__name__iexact="Games Workshop",
                 publisher_short_sku__iexact=shortcode,
-                categories__name="Hobby Products",
+                categories__id__in=category_ids,
             )
             linked_products = linked_products.values_list("id", flat=True)
             group["product_ids"].update(linked_products)
