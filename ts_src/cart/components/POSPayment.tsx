@@ -198,14 +198,14 @@ const POSPayment: React.FunctionComponent<IPOSPaymentProps> = (props): JSX.Eleme
             onClickClear={() => setSelectedReaderId(null)}
             clearDisabled={activePaymentId !== null}
         />
-        <Readers
+        {!selectedReader && <Readers
             readers={readers}
             selectedReaderId={selectedReaderId}
             onSelectReader={setSelectedReaderId}
             loading={loadingReaders}
             error={readerError}
             disabled={activePaymentId !== null}
-        />
+        />}
         {paymentMessage && <div role={paymentState === "failed" ? "alert" : "status"}>{paymentMessage}</div>}
         {paymentState === "in_progress" && <div role="status">Waiting for the reader payment to finish...</div>}
         <PaymentForm
