@@ -339,7 +339,10 @@ class Command(BaseCommand):
                 tone_source, sku=sku, barcode=barcode, row_number=row_number + 2,
             )
             products = list(
-                _product_matches(product_code=sku, shortcode=shortcode, barcode=barcode, description=description)
+                _product_matches(
+                    product_code=sku, shortcode=shortcode, barcode=barcode, description=description,
+                    category_ids=category_ids,
+                )
             )
 
             if shortcode:

@@ -9,6 +9,7 @@ import pandas
 from django.contrib.sites.models import Site
 from django.core.management.base import CommandError
 from django.test import TestCase
+from django.urls import reverse
 from django.utils import timezone
 from djmoney.money import Money
 
@@ -122,13 +123,16 @@ class GWPaintSalesReportTest(TestCase):
         shop_link_fields = [field for field in rows[0] if field.startswith("Shop_Manage_Link_")]
         self.assertEqual(shop_link_fields, ["Shop_Manage_Link_1", "Shop_Manage_Link_2"])
         products_by_name = sorted([first, second], key=lambda product: (product.name.lower(), product.id))
+        expected_links = []
+        for product in products_by_name:
+            manage_path = reverse(
+                "manage_product",
+                kwargs={"partner_slug": self.partner.slug, "product_slug": product.slug},
+            )
+            expected_links.append(f'=hyperlink("https://{self.site.domain}{manage_path}","{product.name}")')
         self.assertEqual(
             [rows[0][field] for field in shop_link_fields],
-            [
-                f'=hyperlink("https://{self.site.domain}/manage/{self.partner.slug}/product/{product.slug}/",'
-                f'"{product.name}")'
-                for product in products_by_name
-            ],
+            expected_links,
         )
         self.assertEqual(list(rows[0])[-2:], shop_link_fields)
         self.assertEqual(rows[0]["Sales_Last_12_Months"], "9")
@@ -283,13 +287,16 @@ class GWPaintSalesReportTest(TestCase):
         shop_link_fields = [field for field in rows[0] if field.startswith("Shop_Manage_Link_")]
         self.assertEqual(shop_link_fields, ["Shop_Manage_Link_1", "Shop_Manage_Link_2"])
         products_by_name = sorted([fair_product, base_product], key=lambda product: (product.name.lower(), product.id))
+        expected_links = []
+        for product in products_by_name:
+            manage_path = reverse(
+                "manage_product",
+                kwargs={"partner_slug": self.partner.slug, "product_slug": product.slug},
+            )
+            expected_links.append(f'=hyperlink("https://{self.site.domain}{manage_path}","{product.name}")')
         self.assertEqual(
             [rows[0][field] for field in shop_link_fields],
-            [
-                f'=hyperlink("https://{self.site.domain}/manage/{self.partner.slug}/product/{product.slug}/",'
-                f'"{product.name}")'
-                for product in products_by_name
-            ],
+            expected_links,
         )
 
     def test_air_description_filters_identifier_matches_and_shortcode_expansion(self):
@@ -494,6 +501,29 @@ class GWPaintSalesReportTest(TestCase):
         self.assertTrue(all(row["Product_Count"] == "0" for row in rows))
         self.assertTrue(all(row["Product_Names"] == "" for row in rows))
         self.assertTrue(all("NO_CATALOG_PRODUCT_MATCH" in row["Exception_Flag"] for row in rows))
+
+    def test_tone_pro_matches_hobby_products_but_excludes_non_hobby_products(self):
+        hobby_product = self.create_product("Hobby Tone Pro Paint", "TONE-HOBBY", "TONE01", "900000000054")
+        other_product = self.create_product(
+            "Other Tone Pro Paint", "TONE-OTHER", "TONE02", "900000000055", is_hobby=False
+        )
+        self.write_workbooks(
+            [],
+            [{
+                "SSC": None,
+                "Product Description": "Citadel Colour: Hobby Tone Pro Paint (12ml)",
+                "SKU": None,
+                "Individual Barcode": other_product.barcode,
+            }],
+        )
+
+        rows = self.run_report()
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Product_Count"], "1")
+        self.assertEqual(rows[0]["Short_Code"], "TONE01")
+        self.assertEqual(rows[0]["Product_Names"], hobby_product.name)
+        self.assertNotIn("NO_CATALOG_PRODUCT_MATCH", rows[0]["Exception_Flag"])
 
     def test_shortcode_expansion_excludes_non_hobby_products_from_metrics(self):
         hobby_product = self.create_product("Hobby Paint", "99189950061", "MIXED61", "900000000061")
