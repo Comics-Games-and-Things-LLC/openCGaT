@@ -96,6 +96,16 @@ class ProductQuerySet(PolymorphicQuerySet):
         return products.distinct()
 
 
+class PreviousProductSlug(models.Model):
+    product = models.ForeignKey('Product', on_delete=models.CASCADE, related_name='previous_slugs')
+    slug = models.SlugField(max_length=200, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('product', 'slug'), name='unique_previous_slug_per_product'),
+        ]
+
+
 class Product(PolymorphicModel):
     objects = ProductQuerySet.as_manager()
 
@@ -200,7 +210,16 @@ class Product(PolymorphicModel):
         return self.name
 
     def save(self, *args, **kwargs):
-        self.slug = slugify(self.name)
+        update_fields = kwargs.get('update_fields')
+        update_slug = update_fields is None or 'name' in update_fields
+        old_slug = None
+        if update_slug:
+            slug = slugify(self.name)
+            if self.pk is not None:
+                old_slug = Product.objects.filter(pk=self.pk).values_list('slug', flat=True).first()
+            self.slug = slug
+            if update_fields is not None:
+                kwargs['update_fields'] = set(update_fields) | {'slug'}
         if not self.release_date:
             self.page_is_draft = True
         if self.page_is_template:
@@ -213,7 +232,10 @@ class Product(PolymorphicModel):
             if self.attached_images and self.primary_image and not self.attached_images.filter(
                     id=self.primary_image.id).exists():
                 self.primary_image = None
-        super(Product, self).save(*args, **kwargs)
+        with transaction.atomic():
+            super(Product, self).save(*args, **kwargs)
+            if update_slug and old_slug and old_slug != self.slug:
+                PreviousProductSlug.objects.get_or_create(product=self, slug=old_slug)
 
     @property
     def after_release_date(self, date=None):

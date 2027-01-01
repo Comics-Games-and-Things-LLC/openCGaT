@@ -10,7 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator, Page
 from django.db.models import Q, OuterRef, Sum, F, Subquery, ExpressionWrapper, DurationField
 from django.db.models.functions import TruncDate, Now, ExtractDay
-from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -328,10 +328,37 @@ def get_int_from_request(request, name, default=0):
     return page_number
 
 
+def get_product_or_404(product_slug):
+    try:
+        return get_object_or_404(Product, slug=product_slug)
+    except Http404:
+        return get_object_or_404(
+            Product.objects.filter(previous_slugs__slug=product_slug).order_by('pk').distinct()[:1]
+        )
+
+
 def product_details(request, product_slug, partner_slug=None):
-    product = get_object_or_404(Product, slug=product_slug)
+    product = Product.objects.filter(slug=product_slug).first()
+    previous_slug_match = product is None
+    if previous_slug_match:
+        product = get_product_or_404(product_slug)
 
     partner, manage = get_partner(request, manage_partner_slug=partner_slug)
+
+    if previous_slug_match:
+        if not manage and not product.visible:
+            raise PermissionDenied
+        if manage:
+            canonical_url = reverse("manage_product", kwargs={
+                'partner_slug': partner_slug,
+                'product_slug': product.slug,
+            })
+        else:
+            canonical_url = reverse("product_detail", kwargs={'product_slug': product.slug})
+        query_string = request.META.get('QUERY_STRING')
+        if query_string:
+            canonical_url = f"{canonical_url}?{query_string}"
+        return HttpResponsePermanentRedirect(canonical_url)
 
     inv_items = InventoryItem.objects.filter(product=product)
     download_items = DigitalItem.objects.filter(product=product)
@@ -420,7 +447,7 @@ def manage_product(request, partner_slug, product_slug):
 def add_edit_product(request, partner_slug, product_slug=None):
     product = None
     if product_slug:
-        product = get_object_or_404(Product, slug=product_slug)
+        product = get_product_or_404(product_slug)
     also_check = []
     if product and not product.all_retail:
         also_check = [product]
@@ -465,7 +492,7 @@ def add_edit_product(request, partner_slug, product_slug=None):
 def edit_related_products(request, partner_slug, product_slug):
     product = None
     if product_slug:
-        product = get_object_or_404(Product, slug=product_slug)
+        product = get_product_or_404(product_slug)
     also_check = []
     if product and not product.all_retail:
         also_check = [product]
@@ -495,7 +522,7 @@ def edit_related_products(request, partner_slug, product_slug):
 @login_required
 def copy_product(request, partner_slug, product_slug, copy_is_replacement=False):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     original_id = product.id  # Cache this for lookup later.
     product_copy = product
     if copy_is_replacement:
@@ -541,7 +568,7 @@ def replace_product(request, partner_slug, product_slug):
 
 def delete_product(request, partner_slug, product_slug, confirm):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
 
     next_url = reverse("manage_products", kwargs={
         'partner_slug': partner.slug})
@@ -564,7 +591,7 @@ def delete_product(request, partner_slug, product_slug, confirm):
 
 def upload_primary_image(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     print(request.method)
     if request.method == 'POST':
         # create a form instance and populate it with data from the request:
@@ -595,7 +622,7 @@ def upload_primary_image(request, partner_slug, product_slug):
 
 def set_image_as_primary(request, partner_slug, product_slug, image_id):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     image = get_object_or_404(Image, id=image_id)
     product.primary_image = image
     product.save()
@@ -605,7 +632,7 @@ def set_image_as_primary(request, partner_slug, product_slug, image_id):
 
 def upload_additional_image(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     print(request.method)
     if request.method == 'POST':
         # create a form instance and populate it with data from the request:
@@ -635,7 +662,7 @@ def upload_additional_image(request, partner_slug, product_slug):
 
 def manage_image_upload_endpoint(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     print(request.method)
     if request.method == 'POST':
         # create a form instance and populate it with data from the request:
@@ -652,7 +679,7 @@ def manage_image_upload_endpoint(request, partner_slug, product_slug):
 
 def remove_image(request, partner_slug, product_slug, image_id):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     try:
         image = get_object_or_404(Image, id=image_id)
         if product.primary_image == image:
@@ -675,14 +702,14 @@ def account_summary(request):
 
 def why_visibile(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     return JsonResponse({"reason": product.visibility_reason})
 
 
 @login_required
 def add_mto(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     form = AddMTOItemForm()
 
     if request.method == 'POST':
@@ -706,7 +733,7 @@ def add_mto(request, partner_slug, product_slug):
 
 def add_inventory_item(request, partner_slug, product_slug):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
 
     form = AddInventoryItemForm(partner=partner, product=product)
 
@@ -761,7 +788,7 @@ def edit_item(request, partner_slug, product_slug, item_id):
             return HttpResponseRedirect(next_url)
 
     if isinstance(item, InventoryItem):
-        product = get_object_or_404(Product, slug=product_slug)
+        product = get_product_or_404(product_slug)
 
         context = {
             'form': form,
@@ -780,7 +807,7 @@ def edit_item(request, partner_slug, product_slug, item_id):
 @login_required
 def delete_item(request, partner_slug, product_slug, item_id, confirm):
     partner = get_partner_or_401(request, partner_slug)
-    product = get_object_or_404(Product, slug=product_slug)
+    product = get_product_or_404(product_slug)
     item = get_object_or_404(Item, id=item_id)
 
     next_url = reverse("manage_product", kwargs={'partner_slug': partner.slug,

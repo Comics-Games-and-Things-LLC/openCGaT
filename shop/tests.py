@@ -32,6 +32,204 @@ class ItemCreationFormTests(SimpleTestCase):
         self.assertNotIn('shipping_fee_exempt', digital_form.fields)
 
 
+class ProductSlugTests(TestCase):
+
+    def test_new_product_has_no_previous_slugs(self):
+        product = Product.objects.create(name="New Product")
+
+        self.assertFalse(product.previous_slugs.exists())
+
+    def test_rename_saves_previous_slug(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Renamed Product"
+        product.save()
+
+        self.assertEqual(product.slug, "renamed-product")
+        self.assertEqual(list(product.previous_slugs.values_list('slug', flat=True)), ['original-product'])
+
+    def test_unchanged_save_does_not_duplicate_previous_slug(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Renamed Product"
+        product.save()
+        product.save()
+
+        self.assertEqual(product.previous_slugs.count(), 1)
+
+    def test_all_distinct_previous_slugs_are_preserved(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Renamed Product"
+        product.save()
+        product.name = "Final Product"
+        product.save()
+        product.name = "Renamed Product"
+        product.save()
+
+        self.assertCountEqual(
+            product.previous_slugs.values_list('slug', flat=True),
+            ['original-product', 'renamed-product', 'final-product'],
+        )
+
+    def test_name_only_update_fields_saves_slug_history(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Renamed Product"
+        product.save(update_fields=["name"])
+        product.refresh_from_db()
+
+        self.assertEqual(product.slug, "renamed-product")
+        self.assertTrue(product.previous_slugs.filter(slug="original-product").exists())
+
+    def test_unrelated_update_fields_does_not_change_slug_history(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Unsaved Name"
+        product.page_is_template = True
+        product.save(update_fields=["page_is_template"])
+        product.refresh_from_db()
+
+        self.assertEqual(product.name, "Original Product")
+        self.assertEqual(product.slug, "original-product")
+        self.assertFalse(product.previous_slugs.exists())
+
+    def test_copy_style_new_save_does_not_inherit_previous_slug(self):
+        product = Product.objects.create(name="Original Product")
+        product.name = "Renamed Product"
+        product.save()
+        product.pk = None
+        product.name = "Copied Product"
+        product.save()
+
+        self.assertEqual(product.slug, "copied-product")
+        self.assertFalse(product.previous_slugs.exists())
+
+
+class ProductSlugRedirectTests(TestCase):
+
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username="product-admin", password="password")
+        self.other_user = User.objects.create_user(username="other-user", password="password")
+        self.partner = Partner.objects.create(name="Slug Test Partner")
+        self.partner.administrators.add(self.user)
+
+    def create_visible_product(self, name):
+        product = Product.objects.create(
+            name=name,
+            partner=self.partner,
+            release_date=datetime.date.today(),
+            visible_on_release=True,
+            page_is_draft=False,
+        )
+        InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        return product
+
+    def test_public_previous_slug_redirects_permanently_and_keeps_query_string(self):
+        product = self.create_visible_product("Original Public Product")
+        old_slug = product.slug
+        product.name = "Renamed Public Product"
+        product.save()
+
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": old_slug}) + "?source=old")
+
+        expected_url = reverse("product_detail", kwargs={"product_slug": product.slug}) + "?source=old"
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], expected_url)
+
+    def test_management_previous_slug_redirects_to_canonical_management_page(self):
+        product = self.create_visible_product("Original Managed Product")
+        old_slug = product.slug
+        product.name = "Renamed Managed Product"
+        product.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("manage_product", kwargs={
+            "partner_slug": self.partner.slug,
+            "product_slug": old_slug,
+        }))
+
+        expected_url = reverse("manage_product", kwargs={
+            "partner_slug": self.partner.slug,
+            "product_slug": product.slug,
+        })
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], expected_url)
+
+    def test_management_previous_slug_still_checks_partner_permissions(self):
+        product = self.create_visible_product("Original Protected Product")
+        old_slug = product.slug
+        product.name = "Renamed Protected Product"
+        product.save()
+        self.client.force_login(self.other_user)
+
+        response = self.client.get(reverse("manage_product", kwargs={
+            "partner_slug": self.partner.slug,
+            "product_slug": old_slug,
+        }))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_current_slug_takes_precedence_over_another_products_previous_slug(self):
+        old_product = self.create_visible_product("Reused Product Name")
+        old_slug = old_product.slug
+        old_product.name = "Renamed Reused Product"
+        old_product.save()
+        current_product = self.create_visible_product("Reused Product Name")
+
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": old_slug}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["product"], current_product)
+
+    def test_duplicate_previous_slugs_resolve_to_lowest_product_id(self):
+        first_product = self.create_visible_product("Shared Historical Slug")
+        first_product.name = "First Renamed Product"
+        first_product.save()
+        second_product = self.create_visible_product("Shared Historical Slug")
+        second_product.name = "Second Renamed Product"
+        second_product.save()
+
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": "shared-historical-slug"}))
+
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(
+            response["Location"],
+            reverse("product_detail", kwargs={"product_slug": first_product.slug}),
+        )
+
+    def test_unknown_slug_returns_not_found(self):
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": "not-a-product"}))
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_previous_slug_resolves_on_non_detail_product_endpoint(self):
+        product = self.create_visible_product("Original Endpoint Product")
+        old_slug = product.slug
+        product.name = "Renamed Endpoint Product"
+        product.save()
+        self.client.force_login(self.user)
+
+        response = self.client.get(reverse("why_visible", kwargs={
+            "partner_slug": self.partner.slug,
+            "product_slug": old_slug,
+        }))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"reason": product.visibility_reason})
+
+    def test_hidden_product_previous_slug_does_not_redirect(self):
+        product = Product.objects.create(name="Hidden Original Product")
+        old_slug = product.slug
+        product.name = "Hidden Renamed Product"
+        product.save()
+
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": old_slug}))
+
+        self.assertEqual(response.status_code, 403)
+
+
 class StatusTestCases(TestCase):
 
     @staticmethod
