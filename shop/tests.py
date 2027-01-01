@@ -1,18 +1,22 @@
 import datetime
 from types import SimpleNamespace
+from unittest.mock import mock_open, patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.sites.models import Site
+from django.core.management.base import CommandError
 from django.forms import CheckboxInput
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
+from django.utils import timezone
 from djmoney.money import Money
 
-from checkout.models import Cart
+from checkout.models import Cart, CheckoutLine
 from digitalitems.forms import AddEditDigital
 from partner.models import Partner
 from shop.forms import AddInventoryItemForm, AddMTOItemForm, FiltersForm
-from shop.models import Product, InventoryItem, Publisher
+from shop.management.commands.get_top_selling_items import get_days_in_stock, get_reporting_period
+from shop.models import Product, InventoryItem, InventoryLog, Publisher
 from intake.models import Distributor, DistributorInventoryFile, DistributorInventoryLine, DistItem
 from shop.views_api import item_list_filter
 
@@ -459,3 +463,154 @@ class ProductDistItemsTemplateTestCase(TestCase):
         self.assertContains(response, "Awesome Board Game (Dist)")
         self.assertContains(response, "In Stock: Yes")
         self.assertContains(response, "$49.99")
+
+
+class TopSellingItemsPeriodTests(TestCase):
+    @staticmethod
+    def at(year, month, day, hour=0, minute=0):
+        return timezone.make_aware(datetime.datetime(year, month, day, hour, minute))
+
+    def setUp(self):
+        self.partner = Partner.objects.create(name="Valhalla")
+
+    def create_item(self, name):
+        product = Product.objects.create(name=name, release_date=datetime.date(2020, 1, 1), page_is_draft=False)
+        item = InventoryItem(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        item.save(skip_log=True)
+        return product, item
+
+    @staticmethod
+    def add_log(item, timestamp, after_quantity):
+        return InventoryLog.objects.create(item=item, timestamp=timestamp, after_quantity=after_quantity)
+
+    def test_default_and_selected_year_use_calendar_boundaries(self):
+        now = self.at(2025, 6, 15, 12)
+
+        start, end = get_reporting_period(self.partner, now=now)
+        self.assertEqual((start, end), (self.at(2024, 1, 1), self.at(2025, 1, 1)))
+
+        start, end = get_reporting_period(self.partner, year=2025, now=now)
+        self.assertEqual((start, end), (self.at(2025, 1, 1), now))
+
+    def test_since_accepts_iso_dates_and_years(self):
+        now = self.at(2025, 6, 15, 12)
+
+        start, end = get_reporting_period(self.partner, since="2024-03-15", now=now)
+        self.assertEqual((start, end), (self.at(2024, 3, 15), now))
+
+        start, end = get_reporting_period(self.partner, since="2023", now=now)
+        self.assertEqual((start, end), (self.at(2023, 1, 1), now))
+
+    def test_all_starts_with_first_known_inventory_log_for_partner(self):
+        _, item = self.create_item("All-time stock")
+        _, other_partner_item = self.create_item("Other partner stock")
+        other_partner = Partner.objects.create(name="Another shop")
+        other_partner_item.partner = other_partner
+        other_partner_item.save(skip_log=True)
+
+        self.add_log(item, self.at(2020, 2, 1), 0)
+        self.add_log(item, self.at(2020, 3, 1), None)
+        self.add_log(item, self.at(2020, 4, 1), 2)
+        self.add_log(other_partner_item, self.at(2019, 1, 1), 5)
+
+        start, end = get_reporting_period(self.partner, all_time=True, now=self.at(2025, 1, 1))
+
+        self.assertEqual(start, self.at(2020, 2, 1))
+        self.assertEqual(end, self.at(2025, 1, 1))
+
+    def test_invalid_or_future_periods_and_empty_all_history_raise_command_error(self):
+        now = self.at(2025, 6, 15, 12)
+        for options in (
+            {"year": 2026},
+            {"since": "2025-06-16"},
+            {"year": 2024, "since": "2024"},
+            {"all_time": True, "since": "2024"},
+            {"since": "not-a-date"},
+        ):
+            with self.subTest(options=options), self.assertRaises(CommandError):
+                get_reporting_period(self.partner, now=now, **options)
+
+        with self.assertRaises(CommandError):
+            get_reporting_period(self.partner, all_time=True, now=now)
+
+    def test_days_in_stock_carries_preperiod_state_unions_overlaps_and_counts_restocks(self):
+        product, item_one = self.create_item("Multiple stock periods")
+        item_two = InventoryItem(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        item_two.save(skip_log=True)
+        item_unknown = InventoryItem(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        item_unknown.save(skip_log=True)
+        start, end = self.at(2025, 1, 1), self.at(2025, 1, 6)
+
+        self.add_log(item_one, self.at(2024, 12, 31), 4)
+        self.add_log(item_one, self.at(2025, 1, 2, 12), 0)
+        self.add_log(item_one, self.at(2025, 1, 4), 2)
+        self.add_log(item_one, self.at(2025, 1, 5), 0)
+
+        self.add_log(item_two, self.at(2025, 1, 2), 1)
+        self.add_log(item_two, self.at(2025, 1, 3, 12), 0)
+
+        self.add_log(item_unknown, self.at(2024, 12, 31), None)
+
+        self.assertEqual(get_days_in_stock(product, self.partner, start, end), 3.5)
+
+    def test_report_outputs_period_sales_and_leaves_zero_duration_ratio_blank(self):
+        product, item = self.create_item("Period sales")
+        zero_product, _ = self.create_item("No recorded stock")
+        self.add_log(item, self.at(2025, 1, 1), 1)
+        self.add_log(item, self.at(2025, 1, 2), 0)
+
+        site, _ = Site.objects.get_or_create(domain="example.com", defaults={"name": "Test Site"})
+        for status, quantity, cancelled, day in (
+            (Cart.SUBMITTED, 3, False, 1),
+            (Cart.PAID, 50, True, 1),
+            (Cart.CANCELLED, 100, False, 1),
+        ):
+            cart = Cart.objects.create(
+                site=site,
+                status=status,
+                date_submitted=self.at(2025, 1, day, 12),
+            )
+            CheckoutLine.objects.create(item=item, cart=cart, quantity=quantity, cancelled=cancelled)
+
+        boundary_cart = Cart.objects.create(
+            site=site,
+            status=Cart.SUBMITTED,
+            date_submitted=self.at(2026, 1, 1),
+        )
+        CheckoutLine.objects.create(item=item, cart=boundary_cart, quantity=7)
+
+        open_mock = mock_open()
+        with patch("builtins.open", open_mock), \
+                patch("shop.management.commands.get_top_selling_items.email_report"), \
+                patch("shop.management.commands.get_top_selling_items.tqdm", side_effect=lambda values: values):
+            from shop.management.commands.get_top_selling_items import Command
+            Command().handle(year=2025)
+
+        csv_text = "".join(call.args[0] for call in open_mock().write.call_args_list)
+        rows = [line.split(",") for line in csv_text.strip().splitlines()]
+        header = rows[0]
+        product_row = next(row for row in rows[1:] if row[2] == product.name)
+        zero_row = next(row for row in rows[1:] if row[2] == zero_product.name)
+
+        self.assertIn("Days in Stock", header)
+        self.assertIn("Sold in Period", header)
+        self.assertIn("Sold in Period / Days in Stock", header)
+        self.assertEqual(product_row[header.index("Days in Stock")], "1.0")
+        self.assertEqual(product_row[header.index("Sold in Period")], "3")
+        self.assertEqual(product_row[header.index("Sold in Period / Days in Stock")], "3.0")
+        self.assertEqual(zero_row[header.index("Sold in Period / Days in Stock")], "")
