@@ -239,6 +239,255 @@ def get_name_and_msrp(upc):
     return info['Name'], info["MSRP"]
 
 
+def get_dist_object():
+    from intake.models import Distributor
+
+    return Distributor.objects.get(dist_name=dist_name)
+
+
+def extract_invoice_data(pdf_file):
+    from io import BytesIO
+
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LTTextContainer
+    from pypdf import PdfReader, PdfWriter
+
+    if hasattr(pdf_file, "seek"):
+        pdf_file.seek(0)
+    reader = PdfReader(pdf_file)
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    normalized_pdf = BytesIO()
+    writer.write(normalized_pdf)
+    normalized_pdf.seek(0)
+
+    pages = []
+    for page in extract_pages(normalized_pdf):
+        lines = []
+        for element in page:
+            if not isinstance(element, LTTextContainer):
+                continue
+            for text_line in element:
+                text = text_line.get_text().strip()
+                if text:
+                    lines.append((text_line.x0, text_line.y0, text))
+        pages.append(lines)
+    return parse_invoice_layout(pages)
+
+
+def parse_invoice_layout(pages):
+    all_lines = [line for page in pages for line in page]
+    all_text = "\n".join(text for _, _, text in all_lines)
+    invoice_number_match = re.search(r"Invoice\s+number:\s*([A-Z0-9-]+)", all_text, re.IGNORECASE)
+    invoice_date_match = re.search(r"Date:\s*(\d{1,2}/\d{1,2}/\d{4})", all_text, re.IGNORECASE)
+    invoice_date = None
+    if invoice_date_match:
+        try:
+            invoice_date = datetime.datetime.strptime(invoice_date_match.group(1), "%m/%d/%Y").date()
+        except ValueError:
+            pass
+
+    summary = {
+        "invoice_number": invoice_number_match.group(1) if invoice_number_match else None,
+        "date": invoice_date,
+        "subtotal": _acd_summary_amount(pages, "Subtotal"),
+        "total": _acd_summary_amount(pages, "Total"),
+    }
+    invoice_lines = []
+    for page in pages:
+        product_codes = sorted(
+            (
+                (x0, y0, text.strip())
+                for x0, y0, text in page
+                if x0 < 100 and not text.strip().startswith("*")
+                and re.fullmatch(r"(?=.*\d)[A-Za-z0-9/-]+", text.strip())
+            ),
+            key=lambda line: -line[1],
+        )
+        for code_x, code_y, code in product_codes:
+            row = [line for line in page if abs(line[1] - code_y) <= 2]
+            barcode = next(
+                (text for x0, _, text in row
+                 if 95 <= x0 < 145 and re.fullmatch(r"\d{8,14}", text.strip())),
+                None,
+            )
+            quantity_text = next(
+                (text.strip() for x0, _, text in row
+                 if 140 <= x0 < 185 and re.fullmatch(r"\d+(?:\.0+)?", text.strip())),
+                None,
+            )
+            try:
+                quantity = int(Decimal(quantity_text)) if quantity_text is not None else None
+            except (ValueError, decimal.InvalidOperation):
+                quantity = None
+            description = next(
+                (text.strip() for x0, _, text in sorted(row, key=lambda line: line[0])
+                 if 180 <= x0 < 395 and text.strip().lower() != "description"),
+                None,
+            )
+            if not barcode and not description:
+                continue
+
+            msrp = _acd_row_amount(row, 390, 450)
+            cost = _acd_row_amount(row, 450, 500)
+            amount = _acd_row_amount(row, 550, float("inf"))
+            pricing = next(
+                (text.strip() for x0, _, text in row if 500 <= x0 < 550),
+                None,
+            )
+            invoice_lines.append({
+                "distributor_code": code,
+                "barcode": barcode,
+                "name": description,
+                "quantity": quantity,
+                "msrp": msrp,
+                "cost": cost,
+                "subtotal": amount,
+                "pricing": pricing,
+            })
+
+    if not invoice_lines:
+        raise ValueError("No invoice rows found in ACD PDF")
+    return summary, invoice_lines
+
+
+def _acd_row_amount(row, min_x, max_x):
+    for x0, _, text in row:
+        if min_x <= x0 < max_x:
+            amount = _acd_decimal(text)
+            if amount is not None:
+                return amount
+    return None
+
+
+def _acd_summary_amount(pages, label):
+    for page in pages:
+        for label_x, label_y, text in page:
+            if not re.fullmatch(rf"{label}", text.strip(), re.IGNORECASE):
+                continue
+            amount = _acd_row_amount(
+                [line for line in page if abs(line[1] - label_y) <= 2.5],
+                450,
+                float("inf"),
+            )
+            if amount is not None:
+                return amount
+    return None
+
+
+def _acd_decimal(value):
+    match = re.search(r"-?\d[\d,]*(?:\.\d{1,2})?", str(value).strip())
+    if not match:
+        return None
+    try:
+        return Decimal(match.group(0).replace(",", ""))
+    except decimal.InvalidOperation:
+        return None
+
+
+def read_pdf_invoice(invoice_source):
+    from intake.models import POLine, PoInvoiceFile, PurchaseOrder
+    from intake.distributors.invoice_line_utils import (
+        get_invoice_source_key,
+        money_or_none,
+        save_invoice_line,
+    )
+
+    source_key = get_invoice_source_key(invoice_source)
+    if isinstance(invoice_source, PoInvoiceFile):
+        pdf_file = invoice_source.file
+        po = invoice_source.po
+    else:
+        pdf_file = invoice_source
+        po = None
+
+    summary, lines = extract_invoice_data(pdf_file)
+    if po is None:
+        if not summary["invoice_number"]:
+            raise ValueError("Could not find an ACD invoice number to match to a purchase order")
+        po = PurchaseOrder.objects.filter(
+            po_number=summary["invoice_number"],
+            distributor=get_dist_object(),
+        ).first()
+        if po is None:
+            raise ValueError(f"Could not find an ACD purchase order for invoice {summary['invoice_number']}")
+
+    currency = po.distributor.currency
+    if summary["date"] and po.date is None:
+        po.date = summary["date"]
+    if summary["subtotal"] is not None and po.subtotal is None:
+        po.subtotal = money_or_none(summary["subtotal"], currency)
+    if summary["total"] is not None and po.amount_charged is None:
+        po.amount_charged = money_or_none(summary["total"], "USD")
+    po.save()
+
+    lines_that_could_not_be_processed = []
+    for line_number, line in enumerate(lines, start=1):
+        cost = money_or_none(line["cost"], currency)
+        msrp = money_or_none(line["msrp"], currency)
+        subtotal = money_or_none(line["subtotal"], currency)
+        if subtotal is None and cost is not None and line["quantity"] is not None:
+            subtotal = cost * line["quantity"]
+        invoice_line = save_invoice_line(
+            po,
+            source_key,
+            line_number,
+            name=line["name"],
+            barcode=line["barcode"],
+            distributor_code=line["distributor_code"],
+            quantity=line["quantity"],
+            msrp=msrp,
+            cost_per_item=cost,
+            subtotal=subtotal,
+        )
+
+        issue = None
+        if line["quantity"] is None:
+            issue = "Could not parse quantity"
+
+        po_line = None
+        if line["barcode"]:
+            barcode_matches = list(POLine.objects.filter(po=po, barcode=line["barcode"])[:2])
+            if len(barcode_matches) == 1:
+                po_line = barcode_matches[0]
+            elif len(barcode_matches) > 1:
+                issue = "Ambiguous purchase order line for barcode"
+
+        if po_line is None and not issue:
+            code_matches = list(
+                POLine.objects.filter(po=po, distributor_code=line["distributor_code"])[:2]
+            )
+            if len(code_matches) == 1:
+                po_line = code_matches[0]
+            elif len(code_matches) > 1:
+                issue = "Ambiguous purchase order line for distributor code"
+            else:
+                issue = "Could not find a purchase order line for barcode or distributor code"
+
+        if issue:
+            issue_line = line.copy()
+            issue_line["Processing Note"] = issue
+            lines_that_could_not_be_processed.append(issue_line)
+        if po_line is None:
+            continue
+
+        if line["quantity"] is not None and not po_line.expected_quantity:
+            po_line.expected_quantity = line["quantity"]
+        if cost is not None and not po_line.cost_per_item:
+            po_line.cost_per_item = cost
+        if msrp is not None and not po_line.msrp_on_line:
+            po_line.msrp_on_line = msrp
+        if line["pricing"] and not po_line.pricing:
+            po_line.pricing = line["pricing"]
+        if not po_line.line_number:
+            po_line.line_number = line_number
+        po_line.save()
+        invoice_line.purchase_order_lines.add(po_line)
+
+    return po, lines_that_could_not_be_processed
+
+
 def query_for_info(upc, get_full=False, debug=False):
     if upc is None or "":
         return {}

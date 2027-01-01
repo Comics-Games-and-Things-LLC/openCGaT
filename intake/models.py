@@ -516,7 +516,9 @@ class PoInvoiceFile(models.Model):
         self.processing = True
         self.save()
         try:
-            if self.distributor == hobbytyme.get_dist_object():
+            if self.distributor == acd.get_dist_object():
+                po, could_not_process_lines = acd.read_pdf_invoice(self)
+            elif self.distributor == hobbytyme.get_dist_object():
                 po, could_not_process_lines = hobbytyme.read_pdf_invoice(self)
             elif self.distributor == kingsley.get_dist_object():
                 po, could_not_process_lines = kingsley.read_pdf_invoice(self)

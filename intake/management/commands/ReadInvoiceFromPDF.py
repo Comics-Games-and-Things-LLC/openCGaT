@@ -3,7 +3,7 @@ import os
 
 from django.core.management.base import BaseCommand
 
-from intake.distributors import hobbytyme, kingsley, games_workshop
+from intake.distributors import acd, hobbytyme, kingsley, games_workshop
 from intake.models import Distributor
 from openCGaT.management_util import email_report
 
@@ -30,7 +30,9 @@ class Command(BaseCommand):
         if not os.path.exists(options['invoice_file']):
             print("Please specify a path to a file that exists")
             return
-        if dist == hobbytyme.get_dist_object():
+        if dist == acd.get_dist_object():
+            po, could_not_process_lines = acd.read_pdf_invoice(options['invoice_file'])
+        elif dist == hobbytyme.get_dist_object():
             po, could_not_process_lines = hobbytyme.read_pdf_invoice(options['invoice_file'])
         elif dist == kingsley.get_dist_object():
             po, could_not_process_lines = kingsley.read_pdf_invoice(options['invoice_file'])
