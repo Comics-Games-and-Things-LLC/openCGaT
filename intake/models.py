@@ -510,13 +510,15 @@ class PoInvoiceFile(models.Model):
         return f"{self.filename} ({self.distributor.dist_name})"
 
     def process(self):
-        from intake.distributors import acd, hobbytyme, kingsley, games_workshop
+        from intake.distributors import acd, hobbytyme, kingsley, games_workshop, southern_hobby
         from openCGaT.management_util import email_report
         import csv
         self.processing = True
         self.save()
         try:
-            if self.distributor == acd.get_dist_object():
+            if self.distributor.dist_name == "Southern Hobby":
+                po, could_not_process_lines = southern_hobby.read_pdf_invoice(self)
+            elif self.distributor == acd.get_dist_object():
                 po, could_not_process_lines = acd.read_pdf_invoice(self)
             elif self.distributor == hobbytyme.get_dist_object():
                 po, could_not_process_lines = hobbytyme.read_pdf_invoice(self)

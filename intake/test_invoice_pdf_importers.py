@@ -7,7 +7,7 @@ import pandas as pd
 from django.test import TestCase
 from djmoney.money import Money
 
-from intake.distributors import acd, games_workshop, hobbytyme, kingsley
+from intake.distributors import acd, games_workshop, hobbytyme, kingsley, southern_hobby
 from intake.distributors.invoice_line_utils import get_invoice_source_key
 from intake.models import Distributor, InvoiceLine, POLine, PoInvoiceFile, PurchaseOrder
 from partner.models import Partner
@@ -378,5 +378,203 @@ class ACDInvoicePdfImporterTests(TestCase):
                 patch.object(ReadInvoiceFromPDF.os.path, "exists", return_value=True), \
                 patch.object(acd, "read_pdf_invoice", return_value=(po, [])) as reader:
             ReadInvoiceFromPDF.Command().handle(distributor="ACD", invoice_file="invoice.pdf")
+
+        reader.assert_called_once_with("invoice.pdf")
+
+
+class SouthernHobbyInvoicePdfImporterTests(TestCase):
+    def setUp(self):
+        self.partner = Partner.objects.create(name="Southern Hobby Invoice Partner", slug="southern-hobby-invoice")
+        self.distributor = Distributor.objects.create(dist_name="Southern Hobby", currency="USD")
+
+    def create_po(self, po_number="21075696-00"):
+        return PurchaseOrder.objects.create(
+            partner=self.partner,
+            distributor=self.distributor,
+            po_number=po_number,
+        )
+
+    @staticmethod
+    def invoice_data():
+        return (
+            {
+                "invoice_number": "21075696-00",
+                "date": date(2026, 12, 21),
+                "subtotal": Decimal("972.40"),
+                "total": Decimal("981.75"),
+            },
+            [
+                {
+                    "distributor_code": "AT-16568",
+                    "name": "DRAGON SHIELD 100CT BOX DUAL MT MTG MOX SAPPHIRE",
+                    "ordered_quantity": 3,
+                    "quantity": 2,
+                    "unit_of_measure": "EACH",
+                    "msrp": Decimal("24.99"),
+                    "cost": Decimal("13.65"),
+                    "subtotal": Decimal("27.30"),
+                },
+                {
+                    "distributor_code": "UNKNOWN1",
+                    "name": "Unknown Southern Hobby Product",
+                    "ordered_quantity": 1,
+                    "quantity": 1,
+                    "unit_of_measure": "BOX",
+                    "msrp": Decimal("4.99"),
+                    "cost": Decimal("68.00"),
+                    "subtotal": Decimal("68.00"),
+                },
+            ],
+        )
+
+    def test_parser_reads_summary_and_shipped_quantities_across_pages(self):
+        page_one = [
+            (440.9, 737.1, "Invoice Date"),
+            (447.1, 724.0, "12/21/26"),
+            (529.9, 737.1, "Invoice #"),
+            (521.9, 724.0, "21075696-00"),
+            (26.6, 467.7, "1 AT-16568"),
+            (39.8, 454.9, "DRAGON SHIELD 100CT BOX DUAL MT MTG MOX SAPPHIRE"),
+            (297.1, 467.7, "3"),
+            (349.6, 467.7, "2"),
+            (378.8, 467.7, "EACH"),
+            (428.9, 467.7, "13.65"),
+            (487.9, 467.7, "24.99"),
+            (567.5, 467.7, "27.30"),
+        ]
+        page_two = [
+            (26.6, 467.7, "2 BANGST09"),
+            (39.8, 454.9, "GUNDAM CARD GAME ULTIMAT DECK DISPLAY"),
+            (297.1, 467.7, "1"),
+            (349.6, 467.7, "1"),
+            (378.8, 467.7, "BOX"),
+            (428.9, 467.7, "141.00"),
+            (487.9, 467.7, "39.99"),
+            (567.5, 467.7, "141.00"),
+            (505.1, 250.2, "Total"),
+            (563.0, 249.9, "972.40"),
+            (475.3, 224.5, "Invoice Total"),
+            (563.0, 224.2, "981.75"),
+        ]
+
+        summary, lines = southern_hobby.parse_invoice_layout([page_one, page_two])
+
+        self.assertEqual(summary["invoice_number"], "21075696-00")
+        self.assertEqual(summary["date"], date(2026, 12, 21))
+        self.assertEqual(summary["subtotal"], Decimal("972.40"))
+        self.assertEqual(summary["total"], Decimal("981.75"))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["quantity"], 2)
+        self.assertEqual(lines[0]["ordered_quantity"], 3)
+        self.assertEqual(lines[0]["unit_of_measure"], "EACH")
+        self.assertEqual(lines[1]["unit_of_measure"], "BOX")
+        self.assertEqual(lines[1]["cost"], Decimal("141.00"))
+
+    def test_parser_rejects_empty_invoice_layout_and_invalid_pdf(self):
+        from io import BytesIO
+
+        from pypdf.errors import PdfReadError
+
+        with self.assertRaisesRegex(ValueError, "No invoice rows"):
+            southern_hobby.parse_invoice_layout([])
+        with self.assertRaises(PdfReadError):
+            southern_hobby.extract_invoice_data(BytesIO(b"not a PDF"))
+
+    def test_import_matches_by_code_preserves_po_values_and_is_idempotent(self):
+        po = self.create_po()
+        po.date = date(2026, 1, 1)
+        po.subtotal = Money(Decimal("12.00"), "USD")
+        po.save()
+        po_line = POLine.objects.create(po=po, name="Dragon Shield", distributor_code="AT-16568")
+        summary, rows = self.invoice_data()
+
+        with patch.object(southern_hobby, "extract_invoice_data", return_value=(summary, rows)):
+            imported_po, errors = southern_hobby.read_pdf_invoice("invoice.pdf")
+
+        self.assertEqual(imported_po, po)
+        self.assertEqual(len(errors), 1)
+        invoice_lines = list(InvoiceLine.objects.filter(po=po).order_by("source_line_number"))
+        self.assertEqual(len(invoice_lines), 2)
+        self.assertEqual(invoice_lines[0].quantity, 2)
+        self.assertEqual(invoice_lines[0].cost_per_item, Money(Decimal("13.6500"), "USD"))
+        self.assertEqual(invoice_lines[0].msrp, Money(Decimal("24.99"), "USD"))
+        self.assertEqual(invoice_lines[0].subtotal, Money(Decimal("27.30"), "USD"))
+        self.assertIn(po_line, invoice_lines[0].purchase_order_lines.all())
+        self.assertEqual(invoice_lines[1].name, "Unknown Southern Hobby Product")
+        self.assertEqual(invoice_lines[1].quantity, 1)
+        self.assertEqual(invoice_lines[1].cost_per_item, Money(Decimal("68.0000"), "USD"))
+        self.assertEqual(po.date, date(2026, 1, 1))
+        self.assertEqual(po.subtotal, Money(Decimal("12.00"), "USD"))
+        po.refresh_from_db()
+        self.assertEqual(po.amount_charged, Money(Decimal("981.75"), "USD"))
+        po_line.refresh_from_db()
+        self.assertEqual(po_line.expected_quantity, 3)
+
+        invoice_lines[0].name = "Manually preserved invoice detail"
+        invoice_lines[0].save()
+        with patch.object(southern_hobby, "extract_invoice_data", return_value=(summary, rows)):
+            southern_hobby.read_pdf_invoice("invoice.pdf")
+        self.assertEqual(InvoiceLine.objects.filter(po=po).count(), 2)
+        invoice_lines[0].refresh_from_db()
+        self.assertEqual(invoice_lines[0].name, "Manually preserved invoice detail")
+
+    def test_import_reports_ambiguous_purchase_order_code(self):
+        po = self.create_po()
+        POLine.objects.create(po=po, distributor_code="AT-16568")
+        POLine.objects.create(po=po, distributor_code="AT-16568")
+        summary, rows = self.invoice_data()
+
+        with patch.object(southern_hobby, "extract_invoice_data", return_value=(summary, rows[:1])):
+            _, errors = southern_hobby.read_pdf_invoice("ambiguous.pdf")
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("ambiguous", errors[0]["Processing Note"].lower())
+        self.assertFalse(InvoiceLine.objects.get(po=po).purchase_order_lines.exists())
+
+    def test_uploaded_invoice_uses_its_associated_purchase_order(self):
+        from intake.models import PoInvoiceFile
+
+        po = self.create_po(po_number="LOCAL-PO")
+        invoice_file = PoInvoiceFile(distributor=self.distributor, po=po)
+        invoice_file.pk = 123
+        invoice_file.file = "unused.pdf"
+        summary, rows = self.invoice_data()
+
+        with patch.object(southern_hobby, "extract_invoice_data", return_value=(summary, rows[:1])):
+            imported_po, _ = southern_hobby.read_pdf_invoice(invoice_file)
+
+        self.assertEqual(imported_po, po)
+        self.assertTrue(InvoiceLine.objects.filter(po=po).exists())
+
+    def test_po_invoice_file_process_dispatches_southern_hobby(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        po = self.create_po()
+        invoice_file = PoInvoiceFile.objects.create(
+            distributor=self.distributor,
+            po=po,
+            file=SimpleUploadedFile("southern-hobby.pdf", b"pdf"),
+            filename="southern-hobby.pdf",
+        )
+
+        with patch.object(southern_hobby, "read_pdf_invoice", return_value=(po, [])) as reader:
+            invoice_file.process()
+
+        reader.assert_called_once_with(invoice_file)
+        invoice_file.refresh_from_db()
+        self.assertTrue(invoice_file.processed)
+        self.assertFalse(invoice_file.processing)
+
+    def test_read_invoice_from_pdf_command_dispatches_southern_hobby(self):
+        from intake.management.commands import ReadInvoiceFromPDF
+
+        po = self.create_po()
+        dists = MagicMock()
+        dists.count.return_value = 1
+        dists.first.return_value = self.distributor
+        with patch.object(ReadInvoiceFromPDF.Distributor.objects, "filter", return_value=dists), \
+                patch.object(ReadInvoiceFromPDF.os.path, "exists", return_value=True), \
+                patch.object(southern_hobby, "read_pdf_invoice", return_value=(po, [])) as reader:
+            ReadInvoiceFromPDF.Command().handle(distributor="Southern Hobby", invoice_file="invoice.pdf")
 
         reader.assert_called_once_with("invoice.pdf")
