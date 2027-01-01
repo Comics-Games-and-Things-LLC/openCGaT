@@ -14,6 +14,7 @@ from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect, Ht
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
 
 from checkout.models import Cart
 from checkout.views import annotate_items_with_open_orders
@@ -397,7 +398,25 @@ def product_details(request, product_slug, partner_slug=None):
         sales_info = product.get_sold_info(partner=partner)
         context.update(sales_info)
         context.update(product.get_request_info(partner=partner))
-        product_period = get_product_reporting_period(product, partner)
+        now = timezone.now()
+        rolling_period_start = now - datetime.timedelta(days=365)
+        product_period = get_product_reporting_period(product, partner, now=now)
+        rolling_days_in_stock = None
+        rolling_sales_per_stock_day = None
+        rolling_sold = get_sales_in_period(sales_info["sales"], rolling_period_start, now)
+        context["x_sold_last_12_months"] = rolling_sold
+        if product_period is not None:
+            rolling_days_in_stock = get_days_in_stock(
+                product, partner, rolling_period_start, now
+            )
+            if rolling_days_in_stock > 0:
+                rolling_sales_per_stock_day = round(rolling_sold / rolling_days_in_stock, 2)
+
+        context.update({
+            "days_in_stock_last_12_months": rolling_days_in_stock,
+            "sales_per_stock_day_last_12_months": rolling_sales_per_stock_day,
+        })
+
         context["manage"] = True
         if product_period is None:
             context.update({

@@ -8,10 +8,25 @@
                 </a>
             {% endif %}
         </h2>
-        {% if sales %}
+        {% if sales or manage %}
             <p>
-                Last 12 months: {{ x_sold_last_12_months|default_if_none:0 }}
-                After release sales: {{ x_sold_post_release|default_if_none:0 }}
+                Last 12 months: {{ x_sold_last_12_months|default_if_none:0 }} sold{% if manage %};
+                    {% if days_in_stock_last_12_months is not None %}
+                        {{ days_in_stock_last_12_months|floatformat:2 }} days in stock;
+                        Sales per in-stock day:
+                        {% if sales_per_stock_day_last_12_months is not None %}
+                            {{ sales_per_stock_day_last_12_months|floatformat:2 }}
+                        {% else %}
+                            unavailable (no recorded in-stock time)
+                        {% endif %}
+                    {% else %}
+                        days in stock unavailable (no recorded inventory history);
+                        sales per in-stock day unavailable
+                    {% endif %}
+                {% endif %}
+                {% if sales %}
+                    After release sales: {{ x_sold_post_release|default_if_none:0 }}
+                {% endif %}
             </p>
         {% endif %}
         {% if manage %}

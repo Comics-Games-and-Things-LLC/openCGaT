@@ -526,6 +526,98 @@ class ProductDistItemsTemplateTestCase(TestCase):
         self.assertContains(response, "1.00 days in stock")
         self.assertContains(response, "Sales per in-stock day:")
 
+    def test_manage_product_shows_rolling_last_12_month_stock_metrics(self):
+        product = Product.objects.create(
+            name="Rolling Stock Metrics Product",
+            release_date=datetime.date(2020, 1, 1),
+            visible_on_release=True,
+            page_is_draft=False,
+        )
+        item = InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        other_partner = Partner.objects.create(name="Other Rolling Partner", slug="other-rolling-partner")
+        other_item = InventoryItem.objects.create(
+            product=product,
+            partner=other_partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        window_start = timezone.make_aware(datetime.datetime(2025, 1, 1))
+        now = timezone.make_aware(datetime.datetime(2026, 1, 1))
+        InventoryLog.objects.create(
+            item=item,
+            timestamp=timezone.make_aware(datetime.datetime(2024, 12, 31)),
+            after_quantity=1,
+        )
+        InventoryLog.objects.create(
+            item=item,
+            timestamp=timezone.make_aware(datetime.datetime(2025, 1, 2)),
+            after_quantity=0,
+        )
+
+        site, _ = Site.objects.get_or_create(domain="example.com", defaults={"name": "Test Site"})
+        included_cart = Cart.objects.create(site=site, status=Cart.SUBMITTED, date_submitted=window_start)
+        CheckoutLine.objects.create(item=item, cart=included_cart, quantity=4)
+        before_window_cart = Cart.objects.create(
+            site=site,
+            status=Cart.SUBMITTED,
+            date_submitted=window_start - datetime.timedelta(microseconds=1),
+        )
+        CheckoutLine.objects.create(item=item, cart=before_window_cart, quantity=3)
+        end_boundary_cart = Cart.objects.create(site=site, status=Cart.SUBMITTED, date_submitted=now)
+        CheckoutLine.objects.create(item=item, cart=end_boundary_cart, quantity=7)
+        other_partner_cart = Cart.objects.create(site=site, status=Cart.SUBMITTED, date_submitted=window_start)
+        CheckoutLine.objects.create(item=other_item, cart=other_partner_cart, quantity=20)
+
+        with patch("shop.views.timezone.now", return_value=now):
+            response = self.client.get(reverse("manage_product", kwargs={
+                "partner_slug": self.partner.slug,
+                "product_slug": product.slug,
+            }))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["x_sold_last_12_months"], 4)
+        self.assertEqual(response.context["days_in_stock_last_12_months"], 1)
+        self.assertEqual(response.context["sales_per_stock_day_last_12_months"], 4)
+        self.assertRegex(
+            response.content.decode(),
+            r"(?s)<p>\s*Last 12 months: 4.*?1\.00 days in stock;.*?Sales per in-stock day:\s*4\.00.*?</p>",
+        )
+
+    def test_manage_product_shows_zero_sales_rate_with_stock_history(self):
+        product = Product.objects.create(name="No Sales Stock History", page_is_draft=False)
+        item = InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        now = timezone.make_aware(datetime.datetime(2026, 1, 1))
+        InventoryLog.objects.create(
+            item=item,
+            timestamp=timezone.make_aware(datetime.datetime(2024, 12, 31)),
+            after_quantity=1,
+        )
+
+        with patch("shop.views.timezone.now", return_value=now):
+            response = self.client.get(reverse("manage_product", kwargs={
+                "partner_slug": self.partner.slug,
+                "product_slug": product.slug,
+            }))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["x_sold_last_12_months"], 0)
+        self.assertEqual(response.context["days_in_stock_last_12_months"], 365)
+        self.assertEqual(response.context["sales_per_stock_day_last_12_months"], 0)
+        self.assertRegex(
+            response.content.decode(),
+            r"(?s)<p>\s*Last 12 months: 0.*?365\.00 days in stock;.*?Sales per in-stock day:\s*0\.00.*?</p>",
+        )
+
     def test_public_product_does_not_render_management_stock_metrics(self):
         product = Product.objects.create(
             name="Public Stock Metrics Product",
@@ -562,6 +654,8 @@ class ProductDistItemsTemplateTestCase(TestCase):
         self.assertIsNone(response.context["sold_in_period"])
         self.assertIsNone(response.context["sales_per_stock_day"])
         self.assertContains(response, "Reporting period unavailable (no recorded inventory history)")
+        self.assertContains(response, "Last 12 months: 0")
+        self.assertContains(response, "days in stock unavailable (no recorded inventory history)")
 
 
 class TopSellingItemsPeriodTests(TestCase):
