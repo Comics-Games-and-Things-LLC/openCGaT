@@ -25,6 +25,8 @@ urlpatterns = [
     path('purchase_orders/edit/<po_id>/', views.edit_po, name='edit_po'),
     path('purchase_orders/delete/<po_id>/<confirm>/', views.delete_po, name='delete_po'),
     path('purchase_orders/<po_id>/', views.po_details, name='po_details'),
+    path('purchase_orders/<po_id>/files/<int:file_id>/reset/', views.reset_po_invoice_file,
+         name='reset_po_invoice_file'),
     path('purchase_orders/<po_id>/add/', views.edit_po_line, name='add_po_line'),
     path('purchase_orders/<po_id>/scan/<barcode>/', views.scan_item_to_po, name='add_po_line'),
     path('purchase_orders/<po_id>/edit/<po_line_id>/', views.edit_po_line, name='edit_po_line'),

@@ -13,6 +13,7 @@ from django.urls import reverse
 
 from partner.models import Partner
 from intake.distributors import acd, games_workshop
+from intake.forms import POLineForm
 from intake.management.commands.RunIntakeTasks import Command as RunIntakeTasksCommand
 from intake.models import (
     Distributor,
@@ -20,7 +21,10 @@ from intake.models import (
     DistItem,
     DistributorInventoryFile,
     DistributorInventoryLine,
+    InvoiceLine,
     ItemWarehouseAvailability,
+    POLine,
+    PurchaseOrder,
 )
 from shop.models import Product, Publisher, Category, InventoryItem
 from game_info.models import Game
@@ -175,6 +179,170 @@ class IntakeDistItemsTestCase(TestCase):
         self.assertContains(response, "Awesome Board Game (Dist)")
         self.assertContains(response, "Distributor Records:")
         self.assertContains(response, "$49.99")
+
+
+class InvoiceLineTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.user = User.objects.create_user(username="invoice-admin", password="password")
+        self.partner = Partner.objects.create(name="Invoice Test Partner", slug="invoice-test-partner")
+        self.partner.administrators.add(self.user)
+        self.distributor = Distributor.objects.create(dist_name="Invoice Distributor", currency="USD")
+        self.po = PurchaseOrder.objects.create(
+            partner=self.partner,
+            distributor=self.distributor,
+            po_number="INVOICE-PO-1",
+        )
+        self.other_po = PurchaseOrder.objects.create(
+            partner=self.partner,
+            distributor=self.distributor,
+            po_number="INVOICE-PO-2",
+        )
+        self.client.force_login(self.user)
+
+    def create_invoice_line(self, po, **kwargs):
+        defaults = {
+            "name": "Invoice Product",
+            "barcode": "123456789012",
+            "distributor_code": "INV-001",
+            "quantity": 4,
+            "msrp": Money(Decimal("24.99"), "USD"),
+            "cost_per_item": Money(Decimal("12.5000"), "USD"),
+            "subtotal": Money(Decimal("50.00"), "USD"),
+        }
+        defaults.update(kwargs)
+        return InvoiceLine.objects.create(po=po, **defaults)
+
+    def line_edit_url(self, po=None, line=None):
+        po = po or self.po
+        kwargs = {"partner_slug": self.partner.slug, "po_id": po.po_number}
+        if line:
+            kwargs["po_line_id"] = line.pk
+            return reverse("edit_po_line", kwargs=kwargs)
+        return reverse("add_po_line", kwargs=kwargs)
+
+    def line_post_data(self, **kwargs):
+        data = {
+            "name": "Manually adjusted product name",
+            "distributor_code": "MANUAL-CODE",
+            "line_number": "1",
+            "expected_quantity": "9",
+            "received_quantity": "0",
+        }
+        data.update(kwargs)
+        return data
+
+    def test_edit_page_offers_only_invoice_lines_unlinked_within_this_po(self):
+        linked_line = POLine.objects.create(po=self.po, name="Already linked")
+        linked_invoice_line = self.create_invoice_line(self.po, name="Already linked invoice")
+        linked_invoice_line.purchase_order_lines.add(linked_line)
+
+        available_invoice_line = self.create_invoice_line(self.po, name="Available invoice")
+        invoice_line_linked_to_other_po = self.create_invoice_line(self.po, name="Linked elsewhere")
+        other_po_line = POLine.objects.create(po=self.other_po, name="Other PO line")
+        invoice_line_linked_to_other_po.purchase_order_lines.add(other_po_line)
+        self.create_invoice_line(self.other_po, name="Different PO invoice")
+
+        response = self.client.get(self.line_edit_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual(
+            response.context["invoice_lines"],
+            [available_invoice_line, invoice_line_linked_to_other_po],
+        )
+
+    def test_edit_page_renders_invoice_data_for_prefill(self):
+        invoice_line = self.create_invoice_line(
+            self.po, source_line_number=7, cost_per_item=Money(Decimal("12.5000"), "GBP"),
+            subtotal=Money(Decimal("50.00"), "GBP"),
+        )
+
+        response = self.client.get(self.line_edit_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "invoice-line-selector")
+        self.assertContains(response, "invoice-line-data")
+        self.assertContains(response, invoice_line.name)
+        self.assertContains(response, invoice_line.barcode)
+        self.assertContains(response, invoice_line.distributor_code)
+        self.assertContains(response, '"quantity": 4')
+        self.assertContains(response, '"source_line_number": 7')
+        self.assertContains(response, '"amount": "24.99"')
+        self.assertContains(response, '"currency": "USD"')
+        self.assertContains(response, '"currency": "GBP"')
+
+    def test_subtotal_calculates_cost_in_its_purchasing_currency(self):
+        form = POLineForm(data={
+            "expected_quantity": "2",
+            "received_quantity": "0",
+            "subtotal_0": "20.00",
+            "subtotal_1": "GBP",
+            "cost_per_item_0": "",
+            "cost_per_item_1": "USD",
+        }, po=self.po)
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["cost_per_item"], Money(Decimal("10.0000"), "GBP"))
+
+    def test_subtotal_requires_a_nonzero_quantity_to_calculate_cost(self):
+        form = POLineForm(data={
+            "expected_quantity": "0",
+            "received_quantity": "0",
+            "subtotal_0": "20.00",
+            "subtotal_1": "GBP",
+            "cost_per_item_0": "",
+            "cost_per_item_1": "USD",
+        }, po=self.po)
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("expected_quantity", form.errors)
+
+    def test_selected_invoice_line_links_on_save_but_keeps_manual_values(self):
+        invoice_line = self.create_invoice_line(self.po)
+
+        response = self.client.post(
+            self.line_edit_url(),
+            self.line_post_data(invoice_line=str(invoice_line.pk)),
+        )
+
+        self.assertEqual(response.status_code, 302)
+        line = POLine.objects.get(po=self.po)
+        self.assertEqual(line.name, "Manually adjusted product name")
+        self.assertEqual(line.distributor_code, "MANUAL-CODE")
+        self.assertEqual(line.expected_quantity, 9)
+        self.assertIn(line, invoice_line.purchase_order_lines.all())
+
+    def test_edit_without_invoice_selection_keeps_existing_relationships(self):
+        line = POLine.objects.create(po=self.po, name="Existing line", expected_quantity=2)
+        invoice_line = self.create_invoice_line(self.po, name="Existing invoice")
+        invoice_line.purchase_order_lines.add(line)
+
+        response = self.client.post(self.line_edit_url(line=line), self.line_post_data())
+
+        self.assertEqual(response.status_code, 302)
+        line.refresh_from_db()
+        self.assertEqual(line.name, "Manually adjusted product name")
+        self.assertIn(line, invoice_line.purchase_order_lines.all())
+
+    def test_invoice_line_from_another_po_is_rejected_and_error_is_rendered(self):
+        line = POLine.objects.create(po=self.po, name="Current order line")
+        invoice_line = self.create_invoice_line(self.other_po, name="Other order invoice")
+
+        response = self.client.post(
+            self.line_edit_url(line=line),
+            self.line_post_data(invoice_line=str(invoice_line.pk)),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("invoice_line", response.context["form"].errors)
+        self.assertContains(response, "Select a valid choice")
+
+    def test_line_from_another_po_cannot_be_edited_through_this_order(self):
+        line = POLine.objects.create(po=self.other_po, name="Other order line")
+
+        response = self.client.get(self.line_edit_url(line=line))
+
+        self.assertEqual(response.status_code, 404)
 
 
 class GamesWorkshopTestCase(TestCase):

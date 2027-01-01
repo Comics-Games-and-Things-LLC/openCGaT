@@ -763,8 +763,10 @@ def get_dist_object():
 
 
 def read_pdf_invoice(invoice_source):
-    import pypdf_table_extraction
     from intake.models import PoInvoiceFile
+    from intake.distributors.invoice_line_utils import get_invoice_source_key
+
+    source_key = get_invoice_source_key(invoice_source)
     if isinstance(invoice_source, PoInvoiceFile):
         pdf_file = invoice_source.file
         po = invoice_source.po
@@ -775,7 +777,16 @@ def read_pdf_invoice(invoice_source):
         po = PurchaseOrder.objects.get(po_number=po_name, distributor=get_dist_object())
 
     if not po:
-        print("Could not find purchase order for this PDF, skipping.")
+        raise ValueError("Could not find purchase order for this PDF, skipping.")
+
+    return po, get_invoice_lines(pdf_file, po, source_key=source_key)
+
+
+def get_invoice_lines(pdf_file, po, source_key=None):
+    import pypdf_table_extraction
+    from intake.distributors.invoice_line_utils import get_invoice_source_key, money_or_none, save_invoice_line
+
+    source_key = source_key or get_invoice_source_key(pdf_file)
 
     tables = pypdf_table_extraction.read_pdf(pdf_file,
                                              flavor='stream',
@@ -812,6 +823,26 @@ def read_pdf_invoice(invoice_source):
     for i, line in enumerate(lines):
         print(line)
         barcode = find_barcode_from_product(line["Short Code"])
+        currency = po.distributor.currency
+        try:
+            quantity = round(float(line["Quantity"]))
+        except (TypeError, ValueError):
+            quantity = None
+        cost = money_or_none(line["Cost"], currency)
+        msrp = money_or_none(line["MSRP"], currency)
+        subtotal = cost * quantity if cost is not None and quantity is not None else None
+        invoice_line = save_invoice_line(
+            po,
+            source_key,
+            i + 1,
+            name=line["Description"],
+            barcode=barcode,
+            distributor_code=line["Short Code"],
+            quantity=quantity,
+            msrp=msrp,
+            cost_per_item=cost,
+            subtotal=subtotal,
+        )
         if barcode is None:
             lines_that_could_not_be_parsed.append(line)
             print("Could not find product for this short code.")
@@ -830,9 +861,9 @@ def read_pdf_invoice(invoice_source):
 
         try:
             if not po_line.cost_per_item:
-                po_line.cost_per_item = Money(line["Cost"], "USD")
+                po_line.cost_per_item = cost
             if not po_line.msrp_on_line:
-                po_line.msrp_on_line = Money(line["MSRP"], "USD")
+                po_line.msrp_on_line = msrp
 
         except Exception as e:
             lines_that_could_not_be_parsed.append(line)
@@ -843,8 +874,9 @@ def read_pdf_invoice(invoice_source):
             po_line.line_number = i + 1  # offset by one
 
         po_line.save()
+        invoice_line.purchase_order_lines.add(po_line)
 
-    return po, []
+    return po, lines_that_could_not_be_parsed
 
 
 def find_barcode_from_product(short_code):

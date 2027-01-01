@@ -4,6 +4,23 @@
 {% block title %}{% if line %}Edit {{ line }}{% else %}Create PO Line{% endif %}{% endblock %}
 
 {% block info_before %}
+    {% if invoice_lines %}
+        <div class="mb-2">
+            <label for="invoice-line-selector">Prefill from invoice line</label>
+            <select id="invoice-line-selector">
+                <option value="">Select an invoice line</option>
+                {% for invoice_line in invoice_lines %}
+                    <option value="{{ invoice_line.pk }}"
+                            {% if form.data.invoice_line|stringformat:"s" == invoice_line.pk|stringformat:"s" %}selected{% endif %}>
+                        {{ invoice_line.name|default:"(unnamed invoice line)" }}
+                        {% if invoice_line.distributor_code %}({{ invoice_line.distributor_code }}){% endif %}
+                        {% if invoice_line.quantity is not None %} — Qty {{ invoice_line.quantity }}{% endif %}
+                    </option>
+                {% endfor %}
+            </select>
+        </div>
+    {% endif %}
+    {{ form.invoice_line.errors }}
     {% if line.product %}
         <div>
             <a href=" {% url  'manage_product' partner_slug=partner.slug product_slug=line.product.slug %}">
@@ -22,4 +39,51 @@
 {% endblock %}
 
 {% block info_after %}
+    {{ invoice_line_data|json_script:"invoice-line-data" }}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const invoiceLines = JSON.parse(document.getElementById('invoice-line-data').textContent);
+            const selector = document.getElementById('invoice-line-selector');
+            const hiddenInvoiceLine = document.getElementById('id_invoice_line');
+            if (!selector || !hiddenInvoiceLine) {
+                return;
+            }
+
+            function setFieldValue(fieldName, value) {
+                if (value !== null && value !== undefined && value !== '') {
+                    const field = document.getElementById('id_' + fieldName);
+                    if (field) {
+                        field.value = value;
+                    }
+                }
+            }
+
+            function setMoneyValue(fieldName, money) {
+                if (!money) {
+                    return;
+                }
+                setFieldValue(fieldName + '_0', money.amount);
+                setFieldValue(fieldName + '_1', money.currency);
+            }
+
+            selector.addEventListener('change', function () {
+                hiddenInvoiceLine.value = selector.value;
+                const invoiceLine = invoiceLines.find(function (item) {
+                    return String(item.id) === selector.value;
+                });
+                if (!invoiceLine) {
+                    return;
+                }
+
+                setFieldValue('name', invoiceLine.name);
+                setFieldValue('barcode', invoiceLine.barcode);
+                setFieldValue('distributor_code', invoiceLine.distributor_code);
+                setFieldValue('line_number', invoiceLine.source_line_number);
+                setFieldValue('expected_quantity', invoiceLine.quantity);
+                setMoneyValue('msrp_on_line', invoiceLine.msrp);
+                setMoneyValue('cost_per_item', invoiceLine.cost_per_item);
+                setMoneyValue('subtotal', invoiceLine.subtotal);
+            });
+        });
+    </script>
 {% endblock %}

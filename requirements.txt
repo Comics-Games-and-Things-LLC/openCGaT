@@ -64,4 +64,6 @@ six
 sentry-sdk
 tqdm
 
+pypdf
+pdfminer.six
 pypdf_table_extraction

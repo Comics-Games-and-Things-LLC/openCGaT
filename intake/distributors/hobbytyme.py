@@ -22,6 +22,9 @@ def get_dist_object():
 
 def read_pdf_invoice(invoice_source):
     from intake.models import PoInvoiceFile
+    from intake.distributors.invoice_line_utils import get_invoice_source_key
+
+    source_key = get_invoice_source_key(invoice_source)
     if isinstance(invoice_source, PoInvoiceFile):
         pdf_file = invoice_source.file
     else:
@@ -41,7 +44,7 @@ def read_pdf_invoice(invoice_source):
     print(po.subtotal)
     po.save()
 
-    return po, get_invoice_lines(pdf_file, po)
+    return po, get_invoice_lines(pdf_file, po, source_key=source_key)
 
 
 def record_issue(line, message, lines_with_issues):
@@ -55,8 +58,12 @@ def record_issue(line, message, lines_with_issues):
         lines_with_issues.append(line)
 
 
-def get_invoice_lines(pdf_file, po):
+def get_invoice_lines(pdf_file, po, source_key=None):
     import pypdf_table_extraction
+    from intake.distributors.invoice_line_utils import get_invoice_source_key, money_or_none, save_invoice_line
+
+    source_key = source_key or get_invoice_source_key(pdf_file)
+
     tables = pypdf_table_extraction.read_pdf(pdf_file,
                                              flavor='stream',
                                              pages="1-end"
@@ -74,7 +81,7 @@ def get_invoice_lines(pdf_file, po):
         for line in table.df.to_numpy():
             line = line.tolist()  # Numpy array to list
             if not found_start:
-                if "LINE|QTY / UM|" in "|".join(line):
+                if "LINE|QTY / UM|" in "|".join(str(cell) if cell is not None else "" for cell in line):
                     found_start = True
                 continue
             line_number = line[0]
@@ -99,6 +106,29 @@ def get_invoice_lines(pdf_file, po):
                 record_issue(line, message, lines_with_issues)
                 continue
 
+            barcode = find_barcode_from_sku(line_info.mfc_code, line_info.sku)
+            currency = po.distributor.currency
+            quantity = line_info.qty_unit
+            msrp = money_or_none(line_info.retail_price, currency)
+            cost = money_or_none(line_info.final_cost, currency)
+            subtotal = cost * quantity if cost is not None and quantity is not None else None
+            invoice_line = save_invoice_line(
+                po,
+                source_key,
+                line_index,
+                name=line_info.abridged_name,
+                barcode=barcode,
+                distributor_code=line_info.dist_code,
+                quantity=quantity,
+                msrp=msrp,
+                cost_per_item=cost,
+                subtotal=subtotal,
+            )
+
+            if line_info.processing_error:
+                record_issue(line, line_info.processing_error, lines_with_issues)
+                continue
+
             if line_info.qty_of_type == "0":
                 continue  # Skip lines of quantity 0 (backorders).
 
@@ -106,17 +136,6 @@ def get_invoice_lines(pdf_file, po):
                 message = f"We determined {line_info.abridged_name} has a quantity of {line_info.qty_per_type}"
                 record_issue(line, message, lines_with_issues)
 
-            if line_info.processing_error:
-                record_issue(line, line_info.processing_error, lines_with_issues)
-                continue
-
-            if (line_info.qty_type == "BX" and
-                    not (line_info.mfc_code in ["VAL", "TAM", "GNZ"])):
-                message = "Not sure how to handle boxes not of Vallejo, Tamiya, or Mr Hobby, skipping line"
-                record_issue(line, message, lines_with_issues)
-                continue
-
-            barcode = find_barcode_from_sku(line_info.mfc_code, line_info.sku)
             if not barcode:
                 message = f"Could not find a specific product with sku {line_info.sku} for {line_info.abridged_name}"
                 record_issue(line, message, lines_with_issues)
@@ -138,16 +157,17 @@ def get_invoice_lines(pdf_file, po):
                 po_line.expected_quantity = int(line_info.qty_unit)
             elif po_line.expected_quantity != int(line_info.qty_unit):
                 record_issue(line, "Expected Quantity differs!", lines_with_issues)
-            if not po_line.cost_per_item:
-                po_line.cost_per_item = Money(line_info.final_cost, "USD")
-            elif po_line.cost_per_item != Money(line_info.final_cost, "USD"):
+            if not po_line.cost_per_item and cost is not None:
+                po_line.cost_per_item = cost
+            elif cost is not None and po_line.cost_per_item != cost:
                 record_issue(line, f"Cost differs! Calculated to be {line_info.final_cost}", lines_with_issues)
-            if not po_line.msrp_on_line:
-                po_line.msrp_on_line = Money(line_info.retail_price, "USD")
-            elif po_line.msrp_on_line != Money(line_info.retail_price, "USD"):
+            if not po_line.msrp_on_line and msrp is not None:
+                po_line.msrp_on_line = msrp
+            elif msrp is not None and po_line.msrp_on_line != msrp:
                 record_issue(line, f"MSRP differs! Calculated to be {line_info.retail_price}", lines_with_issues)
 
             po_line.save()
+            invoice_line.purchase_order_lines.add(po_line)
     return lines_with_issues
 
 

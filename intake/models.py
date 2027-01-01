@@ -459,6 +459,28 @@ class POLine(models.Model):
         return super(POLine, self).save(*args, **kwargs)
 
 
+class InvoiceLine(models.Model):
+    po = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, related_name='invoice_lines')
+    name = models.TextField(blank=True, null=True)
+    barcode = models.CharField(max_length=50, blank=True, null=True)
+    distributor_code = models.CharField(max_length=200, blank=True, null=True)
+    quantity = models.IntegerField(blank=True, null=True)
+    source_key = models.CharField(max_length=64, blank=True, null=True)
+    source_line_number = models.PositiveIntegerField(blank=True, null=True)
+    msrp = MoneyField(max_digits=8, decimal_places=2, default_currency='USD', blank=True, null=True)
+    cost_per_item = MoneyField(max_digits=8, decimal_places=4, default_currency='USD', blank=True, null=True,
+                               currency_choices=CURRENCY_CHOICES_PURCHASING)
+    subtotal = MoneyField(max_digits=8, decimal_places=2, default_currency='USD', blank=True, null=True,
+                          currency_choices=CURRENCY_CHOICES_PURCHASING)
+    purchase_order_lines = models.ManyToManyField(POLine, related_name='invoice_lines', blank=True)
+
+    class Meta:
+        unique_together = ('po', 'source_key', 'source_line_number')
+
+    def __str__(self):
+        return f"{self.po.po_number}: {self.name}"
+
+
 class PoInvoiceFile(models.Model):
     distributor = models.ForeignKey(Distributor, on_delete=models.CASCADE)
     po = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, blank=True, null=True)
@@ -488,19 +510,26 @@ class PoInvoiceFile(models.Model):
         return f"{self.filename} ({self.distributor.dist_name})"
 
     def process(self):
-        from intake.distributors import hobbytyme, kingsley, games_workshop
+        from intake.distributors import acd, hobbytyme, kingsley, games_workshop
         from openCGaT.management_util import email_report
         import csv
         self.processing = True
         self.save()
-        if self.distributor == hobbytyme.get_dist_object():
-            po, could_not_process_lines = hobbytyme.read_pdf_invoice(self)
-        elif self.distributor == kingsley.get_dist_object():
-            po, could_not_process_lines = kingsley.read_pdf_invoice(self)
-        elif self.distributor == games_workshop.get_dist_object():
-            po, could_not_process_lines = games_workshop.read_pdf_invoice(self)
-        else:
-            return  # Not a supported distributor
+        try:
+            if self.distributor == hobbytyme.get_dist_object():
+                po, could_not_process_lines = hobbytyme.read_pdf_invoice(self)
+            elif self.distributor == kingsley.get_dist_object():
+                po, could_not_process_lines = kingsley.read_pdf_invoice(self)
+            elif self.distributor == games_workshop.get_dist_object():
+                po, could_not_process_lines = games_workshop.read_pdf_invoice(self)
+            else:
+                self.processing = False
+                self.save(update_fields=['processing'])
+                return  # Not a supported distributor
+        except Exception:
+            self.processing = False
+            self.save(update_fields=['processing'])
+            raise
 
         if self.po is None:
             self.po = po

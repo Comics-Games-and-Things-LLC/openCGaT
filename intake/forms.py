@@ -7,8 +7,9 @@ from django.forms import HiddenInput
 from djmoney.forms import MoneyField
 from djmoney.money import Money
 
+from openCGaT.components.djmoney import CURRENCY_CHOICES_PURCHASING
 from shop.forms import AddProductForm
-from .models import PricingRule, PurchaseOrder, POLine, DistributorInventoryFile, PoInvoiceFile
+from .models import PricingRule, PurchaseOrder, POLine, InvoiceLine, DistributorInventoryFile, PoInvoiceFile
 
 
 class RefreshForm(forms.Form):
@@ -64,7 +65,9 @@ class POForm(forms.ModelForm):
 
 
 class POLineForm(forms.ModelForm):
-    subtotal = MoneyField(default_currency='USD', required=False)
+    invoice_line = forms.ModelChoiceField(queryset=InvoiceLine.objects.none(), required=False, widget=HiddenInput)
+    subtotal = MoneyField(default_currency='USD', required=False,
+                          currency_choices=CURRENCY_CHOICES_PURCHASING)
 
     class Meta:
         model = POLine
@@ -82,10 +85,14 @@ class POLineForm(forms.ModelForm):
         self.expected_discount = None
         super(POLineForm, self).__init__(*args, **kwargs)
 
-        self.fields['cost_per_item'].required = False
-        self.fields['subtotal'].help_text = "Set cost per line or subtotal and expected quantity"
         if self.instance and hasattr(self.instance, 'po'):
             po = self.instance.po
+        if po:
+            self.fields['invoice_line'].queryset = InvoiceLine.objects.filter(po=po) \
+                .exclude(purchase_order_lines__po=po).distinct()
+
+        self.fields['cost_per_item'].required = False
+        self.fields['subtotal'].help_text = "Set cost per line or subtotal and expected quantity"
 
         self.set_line_number_help_text(po)
         self.hide_pricing_element(po)
@@ -120,9 +127,15 @@ class POLineForm(forms.ModelForm):
     def clean(self):
         cleaned_data = super().clean()
         if cleaned_data.get('subtotal') and not cleaned_data.get('cost_per_item'):
-            cpi = cleaned_data['subtotal'] / cleaned_data['expected_quantity']
-            cpi = Money(cpi.amount.quantize(FOUR_PLACES), 'USD', decimal_places=4)
-            cleaned_data['cost_per_item'] = cpi
+            expected_quantity = cleaned_data.get('expected_quantity')
+            if not expected_quantity:
+                self.add_error('expected_quantity', ValidationError(
+                    "Expected quantity is required to calculate cost per item from subtotal."
+                ))
+            else:
+                cpi = cleaned_data['subtotal'] / expected_quantity
+                cpi = Money(cpi.amount.quantize(FOUR_PLACES), cleaned_data['subtotal'].currency, decimal_places=4)
+                cleaned_data['cost_per_item'] = cpi
         return cleaned_data
 
 

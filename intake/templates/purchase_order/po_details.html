@@ -129,6 +129,14 @@
                                 <a href="{{ file.file.url }}">{{ file.filename }}</a>
                                 - Status: {{ file.status }}
                                 ({{ file.update_date }})
+                                <form action="{% url 'reset_po_invoice_file' partner_slug=partner.slug po_id=po.po_number file_id=file.pk %}"
+                                      method="post" style="display: inline;">
+                                    {% csrf_token %}
+                                    <button type="submit"
+                                            {% if file.processing %}onclick="return confirm('This invoice is currently processing. Resetting it will not stop the running import. Reset it anyway?');"{% endif %}>
+                                        Reset to unprocessed
+                                    </button>
+                                </form>
                             </li>
                         {% endfor %}
                     </ul>

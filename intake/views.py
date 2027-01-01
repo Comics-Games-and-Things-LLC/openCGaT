@@ -9,6 +9,7 @@ from django.shortcuts import render, get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 
 from checkout.models import CheckoutLine, Cart
 from partner.models import Partner, get_partner_or_401
@@ -18,7 +19,8 @@ from .distributors import acd
 from .forms import RefreshForm, AddForm, UploadInventoryForm, POForm, POLineForm, PricingRuleForm, PrintForm, \
     UploadPoFileForm
 from .image_generation import generate_product_sticker, generate_image_for_order
-from .models import Distributor, DistItem, PurchaseOrder, POLine, PricingRule, DistributorInventoryFile
+from .models import Distributor, DistItem, PurchaseOrder, POLine, InvoiceLine, PricingRule, DistributorInventoryFile, \
+    PoInvoiceFile
 
 
 def index(request, partner_slug):
@@ -475,31 +477,69 @@ def po_details(request, partner_slug, po_id):
     return TemplateResponse(request, "purchase_order/po_details.html", context)
 
 
+@require_POST
+def reset_po_invoice_file(request, partner_slug, po_id, file_id):
+    partner = get_partner_or_401(request, partner_slug)
+    po = get_object_or_404(PurchaseOrder, po_number=po_id, partner=partner)
+    invoice_file = get_object_or_404(PoInvoiceFile, pk=file_id, po=po)
+    invoice_file.processed = False
+    invoice_file.processing = False
+    invoice_file.save(update_fields=['processed', 'processing'])
+    return HttpResponseRedirect(reverse("po_details", kwargs={'partner_slug': partner.slug,
+                                                               'po_id': po.po_number}))
+
+
 def edit_po_line(request, partner_slug, po_id, po_line_id=None):
     partner = get_partner_or_401(request, partner_slug)
     po = get_object_or_404(PurchaseOrder, partner=partner, po_number=po_id)
     form = POLineForm(po=po)
     line = None
     if po_line_id:
-        line = get_object_or_404(POLine, id=po_line_id)
-        form = POLineForm(instance=line)
+        line = get_object_or_404(POLine, id=po_line_id, po=po)
+        form = POLineForm(instance=line, po=po)
 
     if request.method == 'POST':
         # create a form instance and populate it with data from the request:
-        form = POLineForm(request.POST, instance=line)
+        form = POLineForm(request.POST, instance=line, po=po)
         # check whether it's valid:
         if form.is_valid():
             # process the data in form.cleaned_data as required
+            invoice_line = form.cleaned_data['invoice_line']
             line = form.save(commit=False)
             line.po = po
             line.save()
+            if invoice_line:
+                invoice_line.purchase_order_lines.add(line)
             # redirect to a new URL:
             return HttpResponseRedirect(reverse("po_details", kwargs={'partner_slug': partner.slug,
                                                                       'po_id': po.po_number}))
+    invoice_lines = list(form.fields['invoice_line'].queryset)
+
+    def money_data(money):
+        if money is None:
+            return None
+        return {'amount': str(money.amount), 'currency': str(money.currency)}
+
+    invoice_line_data = [
+        {
+            'id': invoice_line.pk,
+            'name': invoice_line.name,
+            'barcode': invoice_line.barcode,
+            'distributor_code': invoice_line.distributor_code,
+            'quantity': invoice_line.quantity,
+            'source_line_number': invoice_line.source_line_number,
+            'msrp': money_data(invoice_line.msrp),
+            'cost_per_item': money_data(invoice_line.cost_per_item),
+            'subtotal': money_data(invoice_line.subtotal),
+        }
+        for invoice_line in invoice_lines
+    ]
     context = {
         'form': form,
         'partner': partner,
         'line': line,
+        'invoice_lines': invoice_lines,
+        'invoice_line_data': invoice_line_data,
     }
 
     # I could consider moving this to the form, but then I wouldn't be able to add this to context.
