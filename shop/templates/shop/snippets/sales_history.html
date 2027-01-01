@@ -14,6 +14,26 @@
                 After release sales: {{ x_sold_post_release|default_if_none:0 }}
             </p>
         {% endif %}
+        {% if manage %}
+            {% if stock_metrics_period_start %}
+                <p>
+                    Reporting period: {{ stock_metrics_period_start|date:"Y-m-d H:i:s O" }} to
+                    {{ stock_metrics_period_end|date:"Y-m-d H:i:s O" }} (end exclusive).
+                </p>
+                <p>
+                    {{ sold_in_period }} sold in period;
+                    {{ days_in_stock|floatformat:2 }} days in stock;
+                    Sales per in-stock day:
+                    {% if days_in_stock > 0 %}
+                        {{ sales_per_stock_day|floatformat:2 }}
+                    {% else %}
+                        unavailable (no recorded in-stock time)
+                    {% endif %}
+                </p>
+            {% else %}
+                <p>Reporting period unavailable (no recorded inventory history); period metrics unavailable.</p>
+            {% endif %}
+        {% endif %}
     </div>
     {% if sales %}
         <table class="table">

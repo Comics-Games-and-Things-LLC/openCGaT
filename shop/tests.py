@@ -6,7 +6,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.sites.models import Site
 from django.core.management.base import CommandError
 from django.forms import CheckboxInput
+from django.db import connection
 from django.test import SimpleTestCase, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from djmoney.money import Money
@@ -17,6 +19,7 @@ from partner.models import Partner
 from shop.forms import AddInventoryItemForm, AddMTOItemForm, FiltersForm
 from shop.management.commands.get_top_selling_items import get_days_in_stock, get_reporting_period
 from shop.models import Product, InventoryItem, InventoryLog, Publisher
+from shop.sales_metrics import get_product_reporting_period
 from intake.models import Distributor, DistributorInventoryFile, DistributorInventoryLine, DistItem
 from shop.views_api import item_list_filter
 
@@ -464,6 +467,102 @@ class ProductDistItemsTemplateTestCase(TestCase):
         self.assertContains(response, "In Stock: Yes")
         self.assertContains(response, "$49.99")
 
+    def test_manage_product_shows_partner_scoped_stock_metrics(self):
+        product = Product.objects.create(
+            name="Stock Metrics Product",
+            slug="stock-metrics-product",
+            release_date=datetime.date(2020, 1, 1),
+            visible_on_release=True,
+            page_is_draft=False,
+        )
+        item = InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        other_partner = Partner.objects.create(name="Other Partner", slug="other-partner")
+        other_item = InventoryItem.objects.create(
+            product=product,
+            partner=other_partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+        period_start = timezone.make_aware(datetime.datetime(2025, 1, 1))
+        period_end = timezone.make_aware(datetime.datetime(2025, 1, 3))
+        InventoryLog.objects.create(item=item, timestamp=period_start, after_quantity=1)
+        InventoryLog.objects.create(item=item, timestamp=timezone.make_aware(datetime.datetime(2025, 1, 2)),
+                                    after_quantity=0)
+        InventoryLog.objects.create(item=other_item, timestamp=period_start, after_quantity=5)
+        site, _ = Site.objects.get_or_create(domain="example.com", defaults={"name": "Test Site"})
+        cart = Cart.objects.create(site=site, status=Cart.SUBMITTED, date_submitted=period_start)
+        CheckoutLine.objects.create(item=item, cart=cart, quantity=4)
+        end_boundary_cart = Cart.objects.create(
+            site=site,
+            status=Cart.SUBMITTED,
+            date_submitted=period_end,
+        )
+        CheckoutLine.objects.create(item=item, cart=end_boundary_cart, quantity=3)
+        other_cart = Cart.objects.create(site=site, status=Cart.SUBMITTED, date_submitted=period_start)
+        CheckoutLine.objects.create(item=other_item, cart=other_cart, quantity=20)
+
+        with patch("shop.views.get_product_reporting_period", return_value=(period_start, period_end)):
+            response = self.client.get(reverse("manage_product", kwargs={
+                "partner_slug": self.partner.slug,
+                "product_slug": product.slug,
+            }))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["stock_metrics_period_start"], period_start)
+        self.assertEqual(response.context["stock_metrics_period_end"], period_end)
+        self.assertEqual(response.context["days_in_stock"], 1)
+        self.assertEqual(response.context["sold_in_period"], 4)
+        self.assertEqual(response.context["sales_per_stock_day"], 4)
+        self.assertContains(response, "Reporting period:")
+        self.assertContains(response, "2025-01-01 00:00:00")
+        self.assertContains(response, "2025-01-03 00:00:00")
+        self.assertContains(response, "end exclusive")
+        self.assertContains(response, "4 sold in period")
+        self.assertContains(response, "1.00 days in stock")
+        self.assertContains(response, "Sales per in-stock day:")
+
+    def test_public_product_does_not_render_management_stock_metrics(self):
+        product = Product.objects.create(
+            name="Public Stock Metrics Product",
+            partner=self.partner,
+            release_date=datetime.date(2020, 1, 1),
+            visible_on_release=True,
+            page_is_draft=False,
+        )
+        InventoryItem.objects.create(
+            product=product,
+            partner=self.partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+
+        response = self.client.get(reverse("product_detail", kwargs={"product_slug": product.slug}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("sold_in_period", response.context)
+        self.assertNotContains(response, "Sales per in-stock day:")
+
+    def test_manage_product_marks_ratio_unavailable_without_stock_history(self):
+        product = Product.objects.create(name="No Stock History Product", page_is_draft=False)
+
+        response = self.client.get(reverse("manage_product", kwargs={
+            "partner_slug": self.partner.slug,
+            "product_slug": product.slug,
+        }))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context["stock_metrics_period_start"])
+        self.assertIsNone(response.context["stock_metrics_period_end"])
+        self.assertIsNone(response.context["days_in_stock"])
+        self.assertIsNone(response.context["sold_in_period"])
+        self.assertIsNone(response.context["sales_per_stock_day"])
+        self.assertContains(response, "Reporting period unavailable (no recorded inventory history)")
+
 
 class TopSellingItemsPeriodTests(TestCase):
     @staticmethod
@@ -487,6 +586,35 @@ class TopSellingItemsPeriodTests(TestCase):
     @staticmethod
     def add_log(item, timestamp, after_quantity):
         return InventoryLog.objects.create(item=item, timestamp=timestamp, after_quantity=after_quantity)
+
+    def test_product_period_uses_earliest_known_log_for_product_and_partner(self):
+        product, item = self.create_item("Product period")
+        _, other_product_item = self.create_item("Other product period")
+        other_partner = Partner.objects.create(name="Another shop")
+        _, other_partner_item = self.create_item("Other partner period")
+        other_partner_item.partner = other_partner
+        other_partner_item.save(skip_log=True)
+        now = self.at(2026, 6, 15, 12)
+
+        self.add_log(item, self.at(2023, 5, 6, 9), None)
+        self.add_log(item, self.at(2023, 5, 7, 10), 0)
+        self.add_log(item, self.at(2024, 1, 1), 4)
+        self.add_log(item, self.at(2027, 1, 2), 5)
+        self.add_log(other_product_item, self.at(2020, 1, 1), 8)
+        self.add_log(other_partner_item, self.at(2019, 1, 1), 9)
+
+        self.assertEqual(
+            get_product_reporting_period(product, self.partner, now=now),
+            (self.at(2023, 5, 7, 10), now),
+        )
+
+    def test_product_period_is_missing_without_known_nonfuture_logs(self):
+        product, item = self.create_item("Unknown product period")
+        now = self.at(2026, 6, 15, 12)
+        self.add_log(item, self.at(2025, 1, 1), None)
+        self.add_log(item, self.at(2027, 1, 1), 1)
+
+        self.assertIsNone(get_product_reporting_period(product, self.partner, now=now))
 
     def test_default_and_selected_year_use_calendar_boundaries(self):
         now = self.at(2025, 6, 15, 12)
@@ -567,6 +695,30 @@ class TopSellingItemsPeriodTests(TestCase):
         self.add_log(item_unknown, self.at(2024, 12, 31), None)
 
         self.assertEqual(get_days_in_stock(product, self.partner, start, end), 3.5)
+
+    def test_days_in_stock_uses_a_constant_number_of_queries(self):
+        product, _ = self.create_item("Query bounded stock history")
+        start, end = self.at(2025, 1, 1), self.at(2025, 1, 6)
+
+        with CaptureQueriesContext(connection) as one_item_queries:
+            get_days_in_stock(product, self.partner, start, end)
+
+        for index in range(50):
+            item = InventoryItem(
+                product=product,
+                partner=self.partner,
+                price=Money(10, "USD"),
+                default_price=Money(10, "USD"),
+            )
+            item.save(skip_log=True)
+            self.add_log(item, self.at(2025, 1, 2), 1)
+            self.add_log(item, self.at(2025, 1, 4), 0)
+
+        with CaptureQueriesContext(connection) as multiple_item_queries:
+            get_days_in_stock(product, self.partner, start, end)
+
+        self.assertEqual(len(one_item_queries), 2)
+        self.assertEqual(len(multiple_item_queries), len(one_item_queries))
 
     def test_report_outputs_period_sales_and_leaves_zero_duration_ratio_blank(self):
         product, item = self.create_item("Period sales")

@@ -28,6 +28,7 @@ from userinfo.forms import UserSelectForm
 from .forms import AddProductForm, FiltersForm, AddMTOItemForm, AddInventoryItemForm, \
     CreateCustomChargeForm, RelatedProductsForm, BulkEditItemsForm, ProductsForm
 from .models import Product, Item, InventoryItem, MadeToOrder, CustomChargeItem, ItemQuerySet
+from .sales_metrics import get_days_in_stock, get_product_reporting_period, get_sales_in_period
 from .serializers import ItemSerializer, ManageItemSerializer
 from .views_api import item_list_filter
 
@@ -393,8 +394,32 @@ def product_details(request, product_slug, partner_slug=None):
     }
     if manage:
         context["partner"] = partner
-        context.update(product.get_sold_info(partner=partner))
+        sales_info = product.get_sold_info(partner=partner)
+        context.update(sales_info)
         context.update(product.get_request_info(partner=partner))
+        product_period = get_product_reporting_period(product, partner)
+        context["manage"] = True
+        if product_period is None:
+            context.update({
+                "stock_metrics_period_start": None,
+                "stock_metrics_period_end": None,
+                "days_in_stock": None,
+                "sold_in_period": None,
+                "sales_per_stock_day": None,
+            })
+        else:
+            period_start, period_end = product_period
+            days_in_stock = get_days_in_stock(product, partner, period_start, period_end)
+            sold_in_period = get_sales_in_period(sales_info["sales"], period_start, period_end)
+            context.update({
+                "stock_metrics_period_start": period_start,
+                "stock_metrics_period_end": period_end,
+                "days_in_stock": days_in_stock,
+                "sold_in_period": sold_in_period,
+                "sales_per_stock_day": round(
+                    sold_in_period / days_in_stock, 2
+                ) if days_in_stock > 0 else None,
+            })
 
     else:
         if not product.visible:
