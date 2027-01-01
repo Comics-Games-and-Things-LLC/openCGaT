@@ -510,26 +510,18 @@ class PoInvoiceFile(models.Model):
         return f"{self.filename} ({self.distributor.dist_name})"
 
     def process(self):
-        from intake.distributors import acd, hobbytyme, kingsley, games_workshop, southern_hobby
+        from intake.distributors.invoice_readers import get_pdf_reader
         from openCGaT.management_util import email_report
         import csv
         self.processing = True
         self.save()
         try:
-            if self.distributor.dist_name == "Southern Hobby":
-                po, could_not_process_lines = southern_hobby.read_pdf_invoice(self)
-            elif self.distributor == acd.get_dist_object():
-                po, could_not_process_lines = acd.read_pdf_invoice(self)
-            elif self.distributor == hobbytyme.get_dist_object():
-                po, could_not_process_lines = hobbytyme.read_pdf_invoice(self)
-            elif self.distributor == kingsley.get_dist_object():
-                po, could_not_process_lines = kingsley.read_pdf_invoice(self)
-            elif self.distributor == games_workshop.get_dist_object():
-                po, could_not_process_lines = games_workshop.read_pdf_invoice(self)
-            else:
+            reader = get_pdf_reader(self.distributor)
+            if reader is None:
                 self.processing = False
                 self.save(update_fields=['processing'])
                 return  # Not a supported distributor
+            po, could_not_process_lines = reader(self)
         except Exception:
             self.processing = False
             self.save(update_fields=['processing'])

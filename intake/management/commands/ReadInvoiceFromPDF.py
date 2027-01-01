@@ -3,7 +3,7 @@ import os
 
 from django.core.management.base import BaseCommand
 
-from intake.distributors import acd, hobbytyme, kingsley, games_workshop, southern_hobby
+from intake.distributors.invoice_readers import get_pdf_reader
 from intake.models import Distributor
 from openCGaT.management_util import email_report
 
@@ -30,18 +30,11 @@ class Command(BaseCommand):
         if not os.path.exists(options['invoice_file']):
             print("Please specify a path to a file that exists")
             return
-        if dist.dist_name == "Southern Hobby":
-            po, could_not_process_lines = southern_hobby.read_pdf_invoice(options['invoice_file'])
-        elif dist == acd.get_dist_object():
-            po, could_not_process_lines = acd.read_pdf_invoice(options['invoice_file'])
-        elif dist == hobbytyme.get_dist_object():
-            po, could_not_process_lines = hobbytyme.read_pdf_invoice(options['invoice_file'])
-        elif dist == kingsley.get_dist_object():
-            po, could_not_process_lines = kingsley.read_pdf_invoice(options['invoice_file'])
-        elif dist == games_workshop.get_dist_object():
-            po, could_not_process_lines = games_workshop.read_pdf_invoice(options['invoice_file'])
-        else:
+        reader = get_pdf_reader(dist)
+        if reader is None:
             print("Not a supported distributor")
+        else:
+            po, could_not_process_lines = reader(options['invoice_file'])
         if could_not_process_lines:
             with open('reports/lines_that_could_not_be_processed.csv', 'w', newline='') as csvfile:
                 writer = csv.DictWriter(csvfile, could_not_process_lines[0].keys())
