@@ -137,26 +137,46 @@ body {
 
 /* unvisited link */
 a:not(.unstyled):link {
-    @apply text-primary-600;
+    @apply text-primary-dark-700;
 }
 
 /* visited link */
 a:not(.unstyled):visited {
-    @apply text-primary-600;
+    @apply text-primary-dark-700;
 }
 
 /* mouse over link */
 a:not(.unstyled):hover {
-    @apply text-primary-500;
+    @apply text-primary-dark-800;
 }
 
 /* selected link */
 a:not(.unstyled):active {
-    @apply text-primary-600;
+    @apply text-primary-dark-700;
 }
 
 .navbar {
     @apply bg-gray-900;
+}
+
+.dark-background a:not(.unstyled):link,
+.dark-background a:not(.unstyled):visited,
+.dark-background a:not(.unstyled):active {
+    @apply text-primary-600;
+}
+
+.dark-background a:not(.unstyled):hover {
+    @apply text-primary-500;
+}
+
+.dark-background .dropdown-menu a:not(.unstyled):link,
+.dark-background .dropdown-menu a:not(.unstyled):visited,
+.dark-background .dropdown-menu a:not(.unstyled):active {
+    @apply text-primary-dark-700;
+}
+
+.dark-background .dropdown-menu a:not(.unstyled):hover {
+    @apply text-primary-dark-800;
 }
 
 .popover {

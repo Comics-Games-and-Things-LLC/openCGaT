@@ -14,6 +14,8 @@ const primary = {
     "900": "#3A9CEF",
 };
 
+const primaryDark = require("tailwindcss/colors").blue;
+
 module.exports = {
     content: [
         "../templates/**/*.html",
@@ -31,6 +33,7 @@ module.exports = {
         extend: {
             colors: {
                 primary: primary,
+                "primary-dark": primaryDark,
                 neutral_back: {
                     DEFAULT: "#E5E7EB",
                     mid: "#343A40",

@@ -259,7 +259,7 @@
 </head>
 <body class="flex flex-col min-h-screen">
 <header class="align-self-stretch sticky top-0 z-20">
-    <nav class="navbar navbar-expand-xl min-h-16">
+    <nav class="navbar dark-background navbar-expand-xl min-h-16">
         <a class="navbar-brand p-0" href="/">
             {% if site.partner %}
                 <img class="inline h-12" src="{% static 'images/'|add:site.partner.static_prefix|add:'.png' %}"
@@ -416,7 +416,7 @@
     {% block main %}
     {% endblock %}
 </main>
-<footer class="footer" style="background-color: #1c211e">
+<footer class="footer dark-background" style="background-color: #1c211e">
     <div class="container">
         <span class="text-muted">
             <div class="col">

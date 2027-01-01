@@ -13,6 +13,8 @@ const primary = {
     "900": "#0d2a16",
 };
 
+const primaryDark = primary;
+
 module.exports = {
     content: [
         "../templates/**/*.html",
@@ -30,6 +32,7 @@ module.exports = {
         extend: {
             colors: {
                 primary: primary,
+                "primary-dark": primaryDark,
                 neutral_back: {
                     DEFAULT: "#E5E7EB",
                     mid: "#343A40",
