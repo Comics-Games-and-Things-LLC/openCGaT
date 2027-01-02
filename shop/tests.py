@@ -7,7 +7,7 @@ from django.contrib.sites.models import Site
 from django.core.management.base import CommandError
 from django.forms import CheckboxInput
 from django.db import connection
-from django.test import SimpleTestCase, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
@@ -16,11 +16,12 @@ from djmoney.money import Money
 from checkout.models import Cart, CheckoutLine
 from digitalitems.forms import AddEditDigital
 from partner.models import Partner
-from shop.forms import AddInventoryItemForm, AddMTOItemForm, FiltersForm
+from shop.forms import AddInventoryItemForm, AddMTOItemForm, BulkEditItemsForm, FiltersForm, ProductsForm
 from shop.management.commands.get_top_selling_items import get_days_in_stock, get_reporting_period
 from shop.models import Product, InventoryItem, InventoryLog, Publisher
 from shop.sales_metrics import get_product_reporting_period
 from intake.models import Distributor, DistributorInventoryFile, DistributorInventoryLine, DistItem
+from shop.views import manage_product_list, product_list
 from shop.views_api import item_list_filter
 
 
@@ -860,3 +861,147 @@ class TopSellingItemsPeriodTests(TestCase):
         self.assertEqual(product_row[header.index("Sold in Period")], "3")
         self.assertEqual(product_row[header.index("Sold in Period / Days in Stock")], "3.0")
         self.assertEqual(zero_row[header.index("Sold in Period / Days in Stock")], "")
+
+
+class ManageSoldLast12MonthsTests(TestCase):
+    @staticmethod
+    def at(year, month, day, hour=0, minute=0):
+        return timezone.make_aware(datetime.datetime(year, month, day, hour, minute))
+
+    def setUp(self):
+        self.partner = Partner.objects.create(name="Sales Partner", slug="sales-partner")
+        self.other_partner = Partner.objects.create(name="Other Sales Partner", slug="other-sales-partner")
+        self.site, _ = Site.objects.get_or_create(domain="sales.example.com", defaults={"name": "Sales Test"})
+        self.now = self.at(2026, 1, 1, 12)
+
+        self.product_a = Product.objects.create(name="Sales A", page_is_draft=False)
+        self.item_a1 = self.create_item(self.product_a, self.partner)
+        self.item_a2 = self.create_item(self.product_a, self.partner)
+        self.other_item_a = self.create_item(self.product_a, self.other_partner)
+
+        self.product_b = Product.objects.create(name="Sales B", page_is_draft=False)
+        self.item_b = self.create_item(self.product_b, self.partner)
+        self.product_c = Product.objects.create(name="Sales C", page_is_draft=False)
+        self.item_c = self.create_item(self.product_c, self.partner)
+        self.product_zero = Product.objects.create(name="Sales Zero", page_is_draft=False)
+        self.item_zero = self.create_item(self.product_zero, self.partner)
+        self.product_no_items = Product.objects.create(name="Sales No Items", page_is_draft=False)
+
+        cutoff = self.now - datetime.timedelta(days=365)
+        self.add_sale(self.item_a1, 3, Cart.SUBMITTED, self.now - datetime.timedelta(days=1))
+        self.add_sale(self.item_a2, 2, Cart.PAID, cutoff)
+        self.add_sale(self.item_a1, 1, Cart.COMPLETED, self.now)
+        self.add_sale(self.item_a1, 11, Cart.COMPLETED, cutoff - datetime.timedelta(microseconds=1))
+        self.add_sale(self.item_a1, 13, Cart.SUBMITTED, self.now + datetime.timedelta(minutes=1))
+        self.add_sale(self.item_a1, 17, Cart.PAID, self.now, cancelled=True)
+        self.add_sale(self.item_a1, 19, Cart.CANCELLED, self.now)
+        self.add_sale(self.other_item_a, 100, Cart.COMPLETED, self.now)
+        self.add_sale(self.item_b, 7, Cart.COMPLETED, self.now)
+        self.add_sale(self.item_c, 6, Cart.PAID, self.now)
+
+    @staticmethod
+    def create_item(product, partner):
+        return InventoryItem.objects.create(
+            product=product,
+            partner=partner,
+            price=Money(10, "USD"),
+            default_price=Money(10, "USD"),
+        )
+
+    def add_sale(self, item, quantity, status, date_submitted, cancelled=False):
+        cart = Cart.objects.create(site=self.site, status=status, date_submitted=date_submitted)
+        return CheckoutLine.objects.create(item=item, cart=cart, quantity=quantity, cancelled=cancelled)
+
+    def test_manage_item_list_filters_and_sorts_by_partner_product_sales(self):
+        with patch("shop.sales_metrics.timezone.now", return_value=self.now):
+            ascending = list(item_list_filter(
+                managing_partner=self.partner,
+                order_by=FiltersForm.SORT_SOLD_LAST_12_MONTHS,
+            ).values_list("product__name", "pk"))
+            descending = list(item_list_filter(
+                managing_partner=self.partner,
+                order_by=FiltersForm.SORT_SOLD_LAST_12_MONTHS_DESC,
+            ).values_list("product__name", "pk"))
+            matching = list(item_list_filter(
+                managing_partner=self.partner,
+                min_sold_last_12_months=6,
+                max_sold_last_12_months=6,
+            ).values_list("product__name", "pk"))
+            zero_sales = list(item_list_filter(
+                managing_partner=self.partner,
+                min_sold_last_12_months=0,
+                max_sold_last_12_months=0,
+            ).values_list("product__name", flat=True))
+
+        self.assertEqual([name for name, _ in ascending], ["Sales Zero", "Sales C", "Sales A", "Sales A", "Sales A", "Sales B"])
+        self.assertEqual([name for name, _ in descending], ["Sales B", "Sales A", "Sales A", "Sales A", "Sales C", "Sales Zero"])
+        self.assertEqual([name for name, _ in matching], ["Sales A", "Sales A", "Sales A", "Sales C"])
+        self.assertEqual(zero_sales, ["Sales Zero"])
+
+    def test_management_forms_expose_nonnegative_sales_filters_but_public_form_does_not(self):
+        public_form = FiltersForm(manage=False)
+        manage_form = FiltersForm(manage=True)
+        bulk_form = BulkEditItemsForm(manage=True)
+        products_form = ProductsForm(manage=True)
+
+        for field in ("min_sold_last_12_months", "max_sold_last_12_months"):
+            self.assertNotIn(field, public_form.fields)
+            self.assertIn(field, manage_form.fields)
+            self.assertIn(field, bulk_form.fields)
+            self.assertIn(field, products_form.fields)
+
+        invalid_form = FiltersForm({"min_sold_last_12_months": "-1"}, manage=True)
+        self.assertFalse(invalid_form.is_valid())
+        self.assertIn("min_sold_last_12_months", invalid_form.errors)
+        self.assertIn(
+            FiltersForm.SORT_SOLD_LAST_12_MONTHS,
+            [choice[0] for choice in manage_form.fields["order_by"].choices],
+        )
+        self.assertNotIn(
+            FiltersForm.SORT_SOLD_LAST_12_MONTHS,
+            [choice[0] for choice in public_form.fields["order_by"].choices],
+        )
+
+    def test_manage_product_view_applies_sales_bounds_before_pagination(self):
+        request = RequestFactory().get("/", {
+            "min_sold_last_12_months": "5",
+            "max_sold_last_12_months": "7",
+            "order_by": FiltersForm.SORT_SOLD_LAST_12_MONTHS_DESC,
+            "page_size": "2",
+            "page_number": "2",
+        })
+
+        with patch("shop.views.get_partner_or_401", return_value=self.partner), \
+                patch("shop.sales_metrics.timezone.now", return_value=self.now):
+            response = manage_product_list(request, self.partner.slug)
+
+        self.assertEqual([product.name for product in response.context_data["page"]], ["Sales C"])
+        self.assertEqual(response.context_data["page"].paginator.count, 3)
+
+    def test_manage_item_view_passes_sales_bounds_to_shared_filter(self):
+        request = RequestFactory().get("/", {
+            "min_sold_last_12_months": "6",
+            "max_sold_last_12_months": "7",
+            "order_by": FiltersForm.SORT_SOLD_LAST_12_MONTHS_DESC,
+        })
+
+        with patch("shop.views.get_partner_or_401", return_value=self.partner), \
+                patch("shop.sales_metrics.timezone.now", return_value=self.now):
+            response = product_list(request, self.partner.slug)
+
+        self.assertEqual(response.context_data["page"].paginator.count, 5)
+        self.assertTrue(response.context_data["manage"])
+
+    def test_products_without_items_filter_as_zero_sales(self):
+        request = RequestFactory().get("/", {
+            "min_sold_last_12_months": "0",
+            "max_sold_last_12_months": "0",
+        })
+
+        with patch("shop.views.get_partner_or_401", return_value=self.partner), \
+                patch("shop.sales_metrics.timezone.now", return_value=self.now):
+            response = manage_product_list(request, self.partner.slug)
+
+        names = {product.name for product in response.context_data["page"]}
+        self.assertEqual(names, {"Sales Zero", "Sales No Items"})
+        self.assertEqual(response.context_data["page"].paginator.count, 2)

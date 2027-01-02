@@ -6,6 +6,7 @@ from dist_backorders.models import BackorderReport
 from intake.models import Distributor, DistributorInventoryFile, DistributorInventoryLine
 from shop.forms import FiltersForm
 from shop.models import Item
+from shop.sales_metrics import annotate_sales_last_12_months
 
 
 def item_list_filter(managing_partner=None,
@@ -34,6 +35,8 @@ def item_list_filter(managing_partner=None,
                      has_in_store_only_price=None,
                      min_qty=None,
                      max_qty=None,
+                     min_sold_last_12_months=None,
+                     max_sold_last_12_months=None,
                      min_date=None,
                      max_date=None,
                      exclude_backorders=False,
@@ -74,6 +77,14 @@ def item_list_filter(managing_partner=None,
     if max_qty:
         displayed_items = displayed_items.filter(
             inventoryitem__current_inventory__lte=max_qty)
+
+    sales_sort = order_by.lstrip("-") == FiltersForm.SORT_SOLD_LAST_12_MONTHS
+    if managing_partner and (min_sold_last_12_months is not None or max_sold_last_12_months is not None or sales_sort):
+        displayed_items = annotate_sales_last_12_months(displayed_items, managing_partner, product_outer_ref="product_id")
+        if min_sold_last_12_months is not None:
+            displayed_items = displayed_items.filter(sold_last_12_months__gte=min_sold_last_12_months)
+        if max_sold_last_12_months is not None:
+            displayed_items = displayed_items.filter(sold_last_12_months__lte=max_sold_last_12_months)
 
     # Don't apply these filters unless there is a value, otherwise we'll be doing a search for blanks.
     if len(categories_to_include) != 0:
@@ -172,7 +183,10 @@ def item_list_filter(managing_partner=None,
     if order_by.startswith('-'):
         order_by = order_by[1:]
 
-    if order_by not in [option[0] for option in FiltersForm.SORT_OPTIONS]:  # get keys from tuple
+    sort_options = FiltersForm.SORT_OPTIONS
+    if managing_partner:
+        sort_options += FiltersForm.MANAGE_SORT_OPTIONS
+    if order_by not in [option[0] for option in sort_options]:  # get keys from tuple
         raise ValueError("Unsupported sort method")
 
     # For the last stocked sort, exclude items without this property set.
@@ -188,6 +202,8 @@ def item_list_filter(managing_partner=None,
         order_by = 'product__release_date'
     elif order_by == FiltersForm.SORT_LAST_STOCKED.lstrip("-"):
         order_by = 'inventoryitem__last_stocked_time'
+    elif order_by == FiltersForm.SORT_SOLD_LAST_12_MONTHS.lstrip("-"):
+        order_by = FiltersForm.SORT_SOLD_LAST_12_MONTHS.lstrip("-")
 
     # print(order_by)
 

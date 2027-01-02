@@ -129,6 +129,8 @@ class FiltersForm(forms.Form):
     SORT_PRICE = "price"
     SORT_ALPHABETICAL = "name"
     SORT_LAST_STOCKED = "-last_stocked_time"
+    SORT_SOLD_LAST_12_MONTHS = "sold_last_12_months"
+    SORT_SOLD_LAST_12_MONTHS_DESC = "-sold_last_12_months"
 
     SORT_OPTIONS = (
         (SORT_RELEASE_DATE, "Release Date, New-Old"),
@@ -139,6 +141,10 @@ class FiltersForm(forms.Form):
         (invert_order_string(SORT_LAST_STOCKED), "Recent Arrivals, Old-New"),
         (SORT_PRICE, "Price, Low-High"),
         (invert_order_string(SORT_PRICE), "Price, High-Low"),
+    )
+    MANAGE_SORT_OPTIONS = (
+        (SORT_SOLD_LAST_12_MONTHS, "Sold in Last 12 Months, Low-High"),
+        (SORT_SOLD_LAST_12_MONTHS_DESC, "Sold in Last 12 Months, High-Low"),
     )
 
     order_by = forms.ChoiceField(
@@ -195,6 +201,10 @@ class FiltersForm(forms.Form):
     has_in_store_only_price = forms.BooleanField(required=False)
     min_qty = forms.IntegerField(required=False, widget=widgets.NumberInput())
     max_qty = forms.IntegerField(required=False, widget=widgets.NumberInput())
+    min_sold_last_12_months = forms.IntegerField(
+        required=False, min_value=0, widget=widgets.NumberInput(), label="Minimum sold in last 12 months")
+    max_sold_last_12_months = forms.IntegerField(
+        required=False, min_value=0, widget=widgets.NumberInput(), label="Maximum sold in last 12 months")
 
     min_date = forms.DateField(required=False, widget=widgets.DateInput(attrs={'type': 'date'}))
     max_date = forms.DateField(required=False, widget=widgets.DateInput(attrs={'type': 'date'}))
@@ -202,6 +212,8 @@ class FiltersForm(forms.Form):
     def __init__(self, *args, **kwargs):
         manage = kwargs.pop('manage')
         super(FiltersForm, self).__init__(*args, **kwargs)
+        if manage:
+            self.fields['order_by'].choices = self.SORT_OPTIONS + self.MANAGE_SORT_OPTIONS
 
         publisher = self.data.get('publisher')
         if publisher and not publisher.isnumeric():  # Validate in case we have invalid input
@@ -242,6 +254,8 @@ class FiltersForm(forms.Form):
             self.fields.pop('has_in_store_only_price')
             self.fields.pop('min_qty')
             self.fields.pop('max_qty')
+            self.fields.pop('min_sold_last_12_months')
+            self.fields.pop('max_sold_last_12_months')
             self.fields.pop('min_date')
             self.fields.pop('max_date')
 

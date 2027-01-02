@@ -1,10 +1,11 @@
 import datetime
 
 from django.core.management.base import CommandError
-from django.db.models import OuterRef, Subquery, Sum
+from django.db.models import IntegerField, OuterRef, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from checkout.models import Cart
+from checkout.models import Cart, CheckoutLine
 from shop.models import InventoryItem, InventoryLog
 
 
@@ -129,3 +130,23 @@ def get_sales_in_period(sales, start, end):
         cart__date_submitted__lt=end,
         cart__status__in=[Cart.SUBMITTED, Cart.PAID, Cart.COMPLETED],
     ).exclude(cancelled=True).aggregate(sum=Sum("quantity"))["sum"] or 0
+
+
+def annotate_sales_last_12_months(queryset, partner, product_outer_ref="pk", now=None):
+    now = now or timezone.now()
+    cutoff = now - datetime.timedelta(days=365)
+    sales = CheckoutLine.objects.filter(
+        item__product_id=OuterRef(product_outer_ref),
+        item__partner=partner,
+        cart__date_submitted__gte=cutoff,
+        cart__date_submitted__lte=now,
+        cart__status__in=[Cart.SUBMITTED, Cart.PAID, Cart.COMPLETED],
+        cancelled=False,
+    ).order_by().values("item__product_id").annotate(total=Sum("quantity")).values("total")[:1]
+    return queryset.annotate(
+        sold_last_12_months=Coalesce(
+            Subquery(sales, output_field=IntegerField()),
+            Value(0),
+            output_field=IntegerField(),
+        )
+    )

@@ -29,7 +29,8 @@ from userinfo.forms import UserSelectForm
 from .forms import AddProductForm, FiltersForm, AddMTOItemForm, AddInventoryItemForm, \
     CreateCustomChargeForm, RelatedProductsForm, BulkEditItemsForm, ProductsForm
 from .models import Product, Item, InventoryItem, MadeToOrder, CustomChargeItem, ItemQuerySet
-from .sales_metrics import get_days_in_stock, get_product_reporting_period, get_sales_in_period
+from .sales_metrics import annotate_sales_last_12_months, get_days_in_stock, get_product_reporting_period, \
+    get_sales_in_period
 from .serializers import ItemSerializer, ManageItemSerializer
 from .views_api import item_list_filter
 
@@ -112,6 +113,8 @@ def handle_items_form(form: FiltersForm, page_size: int | Any, partner: Partner 
             has_in_store_only_price=form.cleaned_data.get('has_in_store_only_price'),
             min_qty=form.cleaned_data.get('min_qty'),
             max_qty=form.cleaned_data.get('max_qty'),
+            min_sold_last_12_months=form.cleaned_data.get('min_sold_last_12_months'),
+            max_sold_last_12_months=form.cleaned_data.get('max_sold_last_12_months'),
             min_date=form.cleaned_data.get('min_date'),
             max_date=form.cleaned_data.get('max_date'),
             exclude_backorders=form.cleaned_data.get('exclude_backorders'),
@@ -208,6 +211,8 @@ def manage_product_list(request, partner_slug):
     collection = None
     exclude_backorders = False
     in_stock_at_distributor = False
+    min_sold_last_12_months = None
+    max_sold_last_12_months = None
 
     if form.is_valid():
         only_templates = form.cleaned_data.get('templates')
@@ -226,6 +231,8 @@ def manage_product_list(request, partner_slug):
         collection = form.cleaned_data.get('collection')
         exclude_backorders = form.cleaned_data.get('exclude_backorders')
         in_stock_at_distributor = form.cleaned_data.get('in_stock_at_distributor')
+        min_sold_last_12_months = form.cleaned_data.get('min_sold_last_12_months')
+        max_sold_last_12_months = form.cleaned_data.get('max_sold_last_12_months')
 
     displayed_products = Product.objects.filter()
 
@@ -287,9 +294,23 @@ def manage_product_list(request, partner_slug):
                     in_stock=True, dist_item__product__isnull=False).values_list('dist_item__product_id', flat=True)
                 displayed_products = displayed_products.filter(id__in=in_stock_product_ids)
 
+    order_by = form.cleaned_data.get('order_by') if form.is_valid() else "-release_date"
+    if not order_by:
+        order_by = "-release_date"
+    allowed_sort_options = FiltersForm.SORT_OPTIONS + FiltersForm.MANAGE_SORT_OPTIONS
+    if order_by not in [option[0] for option in allowed_sort_options]:
+        order_by = "-release_date"
+
+    sales_sort = order_by.lstrip("-") == FiltersForm.SORT_SOLD_LAST_12_MONTHS
+    if min_sold_last_12_months is not None or max_sold_last_12_months is not None or sales_sort:
+        displayed_products = annotate_sales_last_12_months(displayed_products, partner)
+        if min_sold_last_12_months is not None:
+            displayed_products = displayed_products.filter(sold_last_12_months__gte=min_sold_last_12_months)
+        if max_sold_last_12_months is not None:
+            displayed_products = displayed_products.filter(sold_last_12_months__lte=max_sold_last_12_months)
+
     displayed_products = displayed_products.distinct()
 
-    order_by = request.GET.get('order_by', default="-release_date")
     reverse_sort = True if order_by[:1] == '-' else False
 
     def invert_order_string(order_str):
@@ -987,6 +1008,8 @@ def bulk_edit(request, partner_slug):
             has_in_store_only_price=form.cleaned_data.get('has_in_store_only_price'),
             min_qty=form.cleaned_data.get('min_qty'),
             max_qty=form.cleaned_data.get('max_qty'),
+            min_sold_last_12_months=form.cleaned_data.get('min_sold_last_12_months'),
+            max_sold_last_12_months=form.cleaned_data.get('max_sold_last_12_months'),
             min_date=form.cleaned_data.get('min_date'),
             max_date=form.cleaned_data.get('max_date'),
             exclude_backorders=form.cleaned_data.get('exclude_backorders'),
