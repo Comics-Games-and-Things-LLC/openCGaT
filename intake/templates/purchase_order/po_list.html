@@ -6,6 +6,7 @@
 
 {% block content %}
 
+    <h1>{% if distributor %}Purchase Orders for {{ distributor }}{% else %}Purchase Orders{% endif %}</h1>
     <a href="{% url 'create_po' partner_slug=partner|slugify %}">
         Create PO
     </a>
@@ -70,6 +71,10 @@
                         </a>
                     {% endif %}
                 </td>
+            </tr>
+        {% empty %}
+            <tr>
+                <td colspan="7">No purchase orders found.</td>
             </tr>
         {% endfor %}
     </table>

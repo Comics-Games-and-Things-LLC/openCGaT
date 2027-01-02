@@ -11,6 +11,12 @@
         <a href="{% url 'hobbytyme_backorder_report' partner_slug=partner.slug %}" class="btn btn-info mb-4">View
             Backorder Report</a>
     {% endif %}
+    <p>
+        <a href="{% url 'distributor_dist_request_list' partner_slug=partner.slug distributor_id=distributor.id %}">View
+            Distributor Requests</a>
+        <a href="{% url 'distributor_purchase_orders' partner_slug=partner.slug distributor_id=distributor.id %}">View
+            Purchase Orders</a>
+    </p>
     <h2>Upload new data</h2>
     <form enctype="multipart/form-data" action="." method="post">
         {% csrf_token %}

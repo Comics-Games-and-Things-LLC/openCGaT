@@ -21,6 +21,7 @@ urlpatterns = [
     path('pricing_rules/edit_rule/<rule_id>/', views.edit_rule, name='edit_rule'),
 
     path('purchase_orders/', views.po_list, name='purchase_orders'),
+    path('purchase_orders/distributor/<int:distributor_id>/', views.po_list, name='distributor_purchase_orders'),
     path('purchase_orders/create/', views.edit_po, name='create_po'),
     path('purchase_orders/edit/<po_id>/', views.edit_po, name='edit_po'),
     path('purchase_orders/delete/<po_id>/<confirm>/', views.delete_po, name='delete_po'),

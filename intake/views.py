@@ -4,6 +4,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
+from django.db.models import Q
 from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
 from django.shortcuts import render, get_object_or_404
 from django.template.response import TemplateResponse
@@ -215,7 +216,7 @@ def distributors(request, partner_slug):
 def distributor_home(request, partner_slug, distributor_id):
     partner = get_partner_or_401(request, partner_slug)
     form = UploadInventoryForm()
-    distributor = Distributor.objects.get(id=distributor_id)
+    distributor = get_object_or_404(Distributor, id=distributor_id)
     if request.POST:
         form = UploadInventoryForm(request.POST, request.FILES)
         if form.is_valid():
@@ -392,25 +393,35 @@ def edit_rule(request, partner_slug, rule_id=None):
     return TemplateResponse(request, "create_from_form.html", context)
 
 
-def po_list(request, partner_slug):
+def po_list(request, partner_slug, distributor_id=None):
     partner = get_partner_or_401(request, partner_slug)
     start_date = request.GET.get('start_date')
     end_date = request.GET.get('end_date')
 
-    purchase_orders = PurchaseOrder.objects.filter(partner=partner).order_by('-date')
-    if not start_date:
+    purchase_orders = PurchaseOrder.objects.filter(partner=partner)
+    distributor = None
+    if distributor_id is not None:
+        distributor = get_object_or_404(Distributor, id=distributor_id)
+        purchase_orders = purchase_orders.filter(distributor=distributor)
+
+    if not start_date and distributor is None:
         start_date = datetime.date.today() - datetime.timedelta(days=90)
-    else:
+    elif start_date:
         start_date = datetime.date.fromisoformat(start_date)  # Convert to format for template
-    purchase_orders = purchase_orders.filter(date__gte=start_date)
     if end_date:
         end_date = datetime.date.fromisoformat(end_date)  # Convert to format for template
 
-        purchase_orders = purchase_orders.filter(date__lte=end_date)
     if start_date or end_date:
-        purchase_orders = (PurchaseOrder.objects.filter(date__isnull=True) | purchase_orders).distinct()
+        date_filter = Q()
+        if start_date:
+            date_filter &= Q(date__gte=start_date)
+        if end_date:
+            date_filter &= Q(date__lte=end_date)
+        purchase_orders = purchase_orders.filter(Q(date__isnull=True) | date_filter)
+    purchase_orders = purchase_orders.order_by('-date')
     context = {
         'partner': partner,
+        'distributor': distributor,
         'po_list': purchase_orders,
         'filter_start': start_date,
         'filter_end': end_date,

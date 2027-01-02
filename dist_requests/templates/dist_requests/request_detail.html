@@ -1,0 +1,42 @@
+{% extends 'container.html' %}
+
+{% block title %}{{ dist_request.request_name }}{% endblock %}
+
+{% block content %}
+    <h1>{{ dist_request.request_name }}</h1>
+    <p><a href="{{ request_list_url }}">Back to {{ dist_request.distributor }} requests</a></p>
+    <p>
+        {{ dist_request.distributor }} — {{ dist_request.date }}
+        {% if dist_request.is_allocation %}(Allocation){% endif %}
+        {% if dist_request.resolved %}(Resolved){% endif %}
+    </p>
+    {% if dist_request.purchase_order and dist_request.purchase_order.partner_id == partner.id %}
+        <p>
+            Purchase Order:
+            <a href="{% url 'po_details' partner_slug=partner.slug po_id=dist_request.purchase_order.po_number %}">
+                {{ dist_request.purchase_order.po_number }}
+            </a>
+        </p>
+    {% endif %}
+    <p>
+        <a href="{% url 'dist_request_edit' partner_slug=partner.slug request_id=dist_request.id %}">Edit Request</a>
+    </p>
+
+    <h2>Products</h2>
+    <p>
+        <a href="{% url 'add_dist_request_line' partner_slug=partner.slug request_id=dist_request.id %}">Add line</a>
+    </p>
+    <ul>
+        {% for line in lines %}
+            <li>
+                <a href="{% url 'edit_dist_request_line' partner_slug=partner.slug request_id=dist_request.id line_id=line.id %}">
+                    {{ line.product }} — Quantity: {{ line.quantity }}
+                </a>
+                {% if line.notes %}({{ line.notes }}){% endif %}
+                — <a href="{% url 'delete_dist_request_line' partner_slug=partner.slug request_id=dist_request.id line_id=line.id %}">Delete</a>
+            </li>
+        {% empty %}
+            <li>No products on this request.</li>
+        {% endfor %}
+    </ul>
+{% endblock %}
